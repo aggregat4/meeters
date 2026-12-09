@@ -262,7 +262,7 @@ fn all_day_reference_date(prop: &Property) -> Result<Date, CalendarError> {
 
 /// Expand RRULE, DTSTART and EXDATE within the evaluation year +/- one year.
 /// DATE values retain their calendar date in the display timezone; UTC values
-/// represent instants. Floating recurring datetimes are currently unsupported.
+/// represent instants. Floating recurring datetimes use the display timezone.
 /// For TZID values, expand wall-clock fields with TZID stripped and UNTIL
 /// converted to the source timezone, then resolve each occurrence through the
 /// original timezone. This preserves meeting wall times across DST changes.
@@ -325,9 +325,10 @@ fn expand_occurrences(
         .transpose()?;
     let all_day = is_ical_date(dtstart);
     let mut rule = rule.clone();
-    let source_tz = if all_day {
+    let source_tz = if all_day || start_value.ends_with('Z') {
         TimeZone::UTC
-    } else if let Some(source) = source_tz {
+    } else {
+        let source = source_tz.unwrap_or_else(|| local_tz.clone());
         let value = property_value(&rule, "RRULE")?;
         rule.value = Some(
             value
@@ -349,12 +350,6 @@ fn expand_occurrences(
                 .join(";"),
         );
         source
-    } else if start_value.ends_with('Z') {
-        TimeZone::UTC
-    } else {
-        return Err(calendar_error(
-            "Found an event with a local timestamp without a timezone, this is unsupported",
-        ));
     };
 
     // Occur receives the civil fields after the source TZID is resolved.

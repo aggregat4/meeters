@@ -535,6 +535,38 @@ fn all_day_exceptions_match_calendar_dates_in_every_display_timezone() {
 }
 
 #[test]
+fn floating_recurrence_uses_the_configured_zone_across_dst() {
+    let calendar = include_str!("../tests/fixtures/calendars/floating_recurrence.ics");
+    for (zone, starts) in [
+        (
+            "Europe/Berlin",
+            [
+                "2024-03-24T08:00:00Z",
+                "2024-03-31T07:00:00Z",
+                "2024-04-14T09:00:00Z",
+            ],
+        ),
+        (
+            "Asia/Kolkata",
+            [
+                "2024-03-24T03:30:00Z",
+                "2024-03-31T03:30:00Z",
+                "2024-04-14T05:30:00Z",
+            ],
+        ),
+    ] {
+        let events = check_calendar(calendar, &starts, TimeZone::get(zone).unwrap(), false);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.start_timestamp.hour())
+                .collect::<Vec<_>>(),
+            [9, 9, 11],
+        );
+    }
+}
+
+#[test]
 fn recurrence_accepts_an_exchange_timezone_name_with_a_colon() {
     let text = include_str!("../tests/fixtures/calendars/berlin_spring.ics").replace(
         "TZID=Europe/Berlin",
