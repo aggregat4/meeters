@@ -1,6 +1,6 @@
 use crate::domain::Event;
-use chrono::Local;
 use gtk::prelude::*;
+use jiff::Timestamp;
 
 pub const TEXT_PRIMARY: &str = "#242a31";
 pub const TEXT_SUBTLE: &str = "#75808c";
@@ -17,14 +17,14 @@ pub struct EventPalette {
 }
 
 pub fn event_palette(event: &Event) -> EventPalette {
-    let now = Local::now();
-    if now >= event.start_timestamp && now <= event.end_timestamp {
+    let now = Timestamp::now();
+    if now >= event.start_timestamp.timestamp() && now <= event.end_timestamp.timestamp() {
         EventPalette {
             background: "rgba(245, 184, 82, 0.92)",
             border: "#c17a16",
             text: "#2c2418",
         }
-    } else if now < event.start_timestamp {
+    } else if now < event.start_timestamp.timestamp() {
         EventPalette {
             background: "rgba(204, 217, 246, 0.90)",
             border: "#7f98c9",

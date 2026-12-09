@@ -6,6 +6,7 @@ use crate::gui::refresh_log::show_refresh_log_dialog;
 use crate::gui::window::WindowManager;
 use async_channel::Receiver;
 use gtk::prelude::*;
+use jiff::tz::TimeZone;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,7 @@ pub fn initialize_gui(
     start_hour: i32,
     end_hour: i32,
     future_days: i32,
+    local_tz: TimeZone,
     refresh_state: Arc<Mutex<RefreshState>>,
 ) -> Result<
     (
@@ -29,6 +31,7 @@ pub fn initialize_gui(
         start_hour,
         end_hour,
         future_days,
+        local_tz,
         refresh_state,
     )));
     let dbus_receiver = start_dbus_service();

@@ -1,10 +1,10 @@
 use crate::domain::RefreshState;
-use chrono::prelude::*;
 use gtk::prelude::*;
+use jiff::ZonedDateTime;
 
-fn format_refresh_timestamp(timestamp: Option<DateTime<Local>>) -> String {
+fn format_refresh_timestamp(timestamp: Option<&ZonedDateTime>) -> String {
     timestamp
-        .map(|ts| ts.format("%Y-%m-%d %H:%M:%S").to_string())
+        .map(|ts| ts.strftime("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_else(|| "never".to_string())
 }
 
@@ -14,12 +14,12 @@ pub fn refresh_status_menu_label(refresh_state: &RefreshState) -> String {
         Some(true) => format!(
             "{} | Updated: {} (successful)",
             prefix,
-            format_refresh_timestamp(refresh_state.last_attempt_at)
+            format_refresh_timestamp(refresh_state.last_attempt_at.as_ref())
         ),
         Some(false) => format!(
             "{} | Updated: {} (failed)",
             prefix,
-            format_refresh_timestamp(refresh_state.last_attempt_at)
+            format_refresh_timestamp(refresh_state.last_attempt_at.as_ref())
         ),
         None => format!("{} | Updated: never", prefix),
     }
@@ -38,11 +38,11 @@ fn refresh_log_text(refresh_state: &RefreshState) -> String {
         format!("Source: {}", refresh_state.source_label),
         format!(
             "Updated: {}",
-            format_refresh_timestamp(refresh_state.last_attempt_at)
+            format_refresh_timestamp(refresh_state.last_attempt_at.as_ref())
         ),
         format!(
             "Last successful: {}",
-            format_refresh_timestamp(refresh_state.last_success_at)
+            format_refresh_timestamp(refresh_state.last_success_at.as_ref())
         ),
         format!("Current status: {}", current_status),
         format!("Latest error: {}", latest_error),
@@ -61,7 +61,7 @@ fn refresh_log_text(refresh_state: &RefreshState) -> String {
             };
             lines.push(format!(
                 "{} | {} | {}",
-                entry.timestamp.format("%Y-%m-%d %H:%M:%S"),
+                entry.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
                 status,
                 entry.message
             ));

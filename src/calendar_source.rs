@@ -1,8 +1,7 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use chrono::DateTime;
-use chrono_tz::Tz;
+use jiff::{tz::TimeZone, ZonedDateTime};
 use ureq::Agent;
 
 use crate::config::CalendarSourceConfig;
@@ -47,10 +46,10 @@ impl CalendarSource {
 
     pub fn fetch_events(
         &self,
-        local_tz: &Tz,
+        local_tz: &TimeZone,
         use_zoommtg: bool,
-        start_time: DateTime<Tz>,
-        end_time: DateTime<Tz>,
+        start_time: &ZonedDateTime,
+        end_time: &ZonedDateTime,
     ) -> Result<Vec<Event>, CalendarError> {
         match &self.config {
             CalendarSourceConfig::Ics { url, user_agent } => get_ical(&self.agent, url, user_agent)
@@ -71,10 +70,10 @@ impl CalendarSource {
     fn fetch_ews_events(
         &self,
         ews_config: &EwsConfig,
-        local_tz: &Tz,
+        local_tz: &TimeZone,
         use_zoommtg: bool,
-        start_time: DateTime<Tz>,
-        end_time: DateTime<Tz>,
+        start_time: &ZonedDateTime,
+        end_time: &ZonedDateTime,
     ) -> Result<Vec<Event>, CalendarError> {
         let password = self.get_or_prompt_password(ews_config, false)?;
         match ews::fetch_events(

@@ -3,7 +3,7 @@ use crate::domain::{Event, RefreshState, ResponseStatus, ONLINE_MEETING_MARKER};
 use crate::gui::actions::open_meeting;
 use crate::gui::refresh_log::refresh_status_menu_label;
 use async_channel::{Receiver, Sender};
-use chrono::prelude::*;
+use jiff::Timestamp;
 use ksni::blocking::TrayMethods;
 use ksni::menu::StandardItem;
 use notify_rust::{Notification, Timeout};
@@ -71,7 +71,7 @@ impl ksni::Tray for MeetingTray {
             let url = event.meeturl.clone();
             items.push(
                 StandardItem {
-                    label: event_menu_label(event, Local::now()),
+                    label: event_menu_label(event, Timestamp::now()),
                     enabled: url.is_some(),
                     activate: Box::new(move |tray: &mut Self| {
                         if let Some(url) = &url {
@@ -113,21 +113,21 @@ impl ksni::Tray for MeetingTray {
     }
 }
 
-fn event_menu_label(event: &Event, now: DateTime<Local>) -> String {
+fn event_menu_label(event: &Event, now: Timestamp) -> String {
     let time = if event.all_day {
         "All Day".to_string()
     } else {
         format!(
             "{} - {}",
-            event.start_timestamp.format("%H:%M"),
-            event.end_timestamp.format("%H:%M")
+            event.start_timestamp.strftime("%H:%M"),
+            event.end_timestamp.strftime("%H:%M")
         )
     };
     let prefix = if event.all_day {
         ""
-    } else if now < event.start_timestamp {
+    } else if now < event.start_timestamp.timestamp() {
         "◦ "
-    } else if now <= event.end_timestamp {
+    } else if now <= event.end_timestamp.timestamp() {
         "• "
     } else {
         "✓ "
@@ -195,12 +195,12 @@ pub fn create_indicator() -> Result<(Indicator, Receiver<TrayAction>), ksni::Err
 }
 
 pub fn create_indicator_menu(events: &[Event], indicator: &Indicator, state: &RefreshState) {
-    let now = Local::now();
+    let now = Timestamp::now();
     let icon = if state.last_update_successful == Some(false) {
         "meeters-appindicator-error"
     } else if events
         .iter()
-        .any(|event| !event.all_day && event.end_timestamp >= now)
+        .any(|event| !event.all_day && event.end_timestamp.timestamp() >= now)
     {
         "meeters-appindicator-somemeetingsleft"
     } else {
@@ -229,7 +229,7 @@ pub fn show_event_notification(event: Event) {
 fn show_event_notification_now(event: Event) {
     let summary_str = &format!(
         "{} - {}",
-        event.start_timestamp.format("%H:%M"),
+        event.start_timestamp.strftime("%H:%M"),
         event.summary
     );
     let notification_body = notification_body(&event);
@@ -312,11 +312,13 @@ mod tests {
                 optional_attendees: Vec::new(),
             },
             all_day: false,
-            start_timestamp: chrono_tz::Europe::Berlin
-                .with_ymd_and_hms(2026, 5, 19, 9, 0, 0)
+            start_timestamp: jiff::tz::TimeZone::get("Europe/Berlin")
+                .unwrap()
+                .to_zoned_datetime(jiff::civil::date(2026, 5, 19).at(9, 0, 0, 0))
                 .unwrap(),
-            end_timestamp: chrono_tz::Europe::Berlin
-                .with_ymd_and_hms(2026, 5, 19, 9, 30, 0)
+            end_timestamp: jiff::tz::TimeZone::get("Europe/Berlin")
+                .unwrap()
+                .to_zoned_datetime(jiff::civil::date(2026, 5, 19).at(9, 30, 0, 0))
                 .unwrap(),
         }
     }

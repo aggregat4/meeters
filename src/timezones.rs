@@ -1,25 +1,25 @@
-use crate::custom_timezone::CustomTz;
-use crate::custom_timezone::FixedTimespan;
-use crate::custom_timezone::FixedTimespanSet;
 use crate::domain::CalendarError;
 use crate::ical_util::find_property;
 use crate::ical_util::find_property_value;
 use crate::ical_util::properties_to_string;
 use crate::ical_util::unescape_string;
-use crate::recurrence::Engine;
-use chrono::prelude::*;
-use chrono_tz::Tz;
+use crate::recurrence;
 use ical::parser::ical::component::IcalCalendar;
 use ical::parser::ical::component::IcalTimeZone;
 use ical::parser::ical::component::IcalTimeZoneTransition;
 use ical::property::Property;
+use jiff::{
+    civil::DateTime,
+    tz::{Offset, TimeZone},
+    SignedDuration,
+};
 use std::collections::HashMap;
 
 use crate::windows_timezones::*;
 
-fn parse_windows_tzid(tzid: &str) -> Result<Tz, String> {
-    match WINDOWS_TZ_TO_CHRONO_TZ.get(tzid) {
-        Some(tz) => Ok(*tz),
+fn parse_windows_tzid(tzid: &str) -> Result<TimeZone, String> {
+    match WINDOWS_TZ_TO_IANA.get(tzid) {
+        Some(tz) => Ok(tz.clone()),
         None => Err(format!(
             "Timezone string {} does not represent a windows timezone",
             tzid
@@ -29,9 +29,9 @@ fn parse_windows_tzid(tzid: &str) -> Result<Tz, String> {
 
 /// Parses timezone of the form "(UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"
 /// by identifying the UTC offset and generating a Tz from that
-fn parse_explicit_tzid(tzid: &str) -> Result<Tz, String> {
-    match FUCKED_WINDOWS_TZ_TO_CHRONO_TZ.get(tzid) {
-        Some(tz) => Ok(*tz),
+fn parse_explicit_tzid(tzid: &str) -> Result<TimeZone, String> {
+    match EXCHANGE_TZ_TO_IANA.get(tzid) {
+        Some(tz) => Ok(tz.clone()),
         None => Err(format!(
             "Timezone string {} does not represent a windows timezone",
             tzid
@@ -39,29 +39,12 @@ fn parse_explicit_tzid(tzid: &str) -> Result<Tz, String> {
     }
 }
 
-pub enum CalendarTimeZone<'a> {
-    Iana(Tz),
-    Custom(&'a CustomTz),
-}
-
-/// Resolves a TZID from an iCalendar event. Embedded definitions take precedence
-/// over standard timezones.
-pub fn parse_tzid<'a>(
-    tzid: &str,
-    custom_timezones: &'a HashMap<String, CustomTz>,
-) -> Result<CalendarTimeZone<'a>, String> {
-    match custom_timezones.get(tzid) {
-        Some(tz) => Ok(CalendarTimeZone::Custom(tz)),
-        None => Ok(CalendarTimeZone::Iana(parse_standard_tz(tzid)?)),
-    }
-}
-
 /// Formats supported:
 /// * Explicit timezone strings containing a UTC offset and some cities, e.g. "(UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"
 /// * Windows specific timezone identifiers like "W. Europe Standard Time", these are sourced from https://github.com/unicode-org/cldr/blob/master/common/supplemental/windowsZones.xml
-/// * IANA Timezone identifiers like "Europe/Berlin" (natively supported by chrono-tz)
-fn parse_standard_tz(tzid: &str) -> Result<Tz, String> {
-    match tzid.parse() {
+/// * IANA Timezone identifiers like "Europe/Berlin" (resolved with the bundled IANA database)
+pub(crate) fn parse_standard_tz(tzid: &str) -> Result<TimeZone, String> {
+    match TimeZone::get(tzid) {
         Ok(tz) => Ok(tz),
         Err(_) => match parse_windows_tzid(tzid) {
             Ok(wtz) => Ok(wtz),
@@ -73,63 +56,45 @@ fn parse_standard_tz(tzid: &str) -> Result<Tz, String> {
     }
 }
 
-/// Parses the VTIMEZONEs from the calendar and returns a map from timezone id to CustomTz
-#[cfg(test)]
-pub fn parse_ical_timezones(
-    calendar: &IcalCalendar,
-    evaluation_year: i32,
-) -> Result<HashMap<String, CustomTz>, CalendarError> {
-    parse_ical_timezones_with_engine(calendar, evaluation_year, Engine::Upstream)
+#[derive(Debug)]
+pub(crate) struct TransitionTable {
+    pub(crate) initial_offset: i32,
+    pub(crate) transitions: Vec<(i64, i32)>,
 }
 
-pub(crate) fn parse_ical_timezones_with_engine(
+/// Compile each embedded zone, keeping the original calendar TZID.
+pub(crate) fn parse_ical_timezones(
     calendar: &IcalCalendar,
-    evaluation_year: i32,
-    engine: Engine,
-) -> Result<HashMap<String, CustomTz>, CalendarError> {
+    evaluation_year: i16,
+) -> Result<HashMap<String, TransitionTable>, CalendarError> {
     calendar
         .timezones
         .iter()
-        .map(|vtimezone| parse_ical_timezone(vtimezone, evaluation_year, engine))
-        .collect()
-}
-
-fn parse_ical_timezone(
-    vtimezone: &IcalTimeZone,
-    evaluation_year: i32,
-    engine: Engine,
-) -> Result<(String, CustomTz), CalendarError> {
-    match find_property_value(&vtimezone.properties, "TZID") {
-        Some(name) => {
-            // All string values in the icalendar are escaped so we need to unescape them
-            let unescaped_name = unescape_string(&name.to_string());
-            let timezone = CustomTz {
-                name: unescaped_name.clone(),
-                timespanset: parse_timespansets(vtimezone, evaluation_year, engine)?,
-            };
+        .map(|zone| {
+            let name =
+                find_property_value(&zone.properties, "TZID").ok_or_else(|| CalendarError {
+                    msg: "Expecting TZID property for custom timezone".into(),
+                })?;
+            let name = unescape_string(&name);
+            let table = parse_transition_table(zone, evaluation_year)?;
             log::debug!(
-                "Parsed custom timezone definition '{:?}' with '{:?}' spans",
-                timezone.name,
-                timezone.timespanset.rest.len()
+                "Parsed custom timezone definition {name:?} with {} transitions",
+                table.transitions.len()
             );
-            Ok((unescaped_name, timezone))
-        }
-        None => Err(CalendarError {
-            msg: "Expecting TZID property for custom timezone".to_string(),
-        }),
-    }
+            Ok((name, table))
+        })
+        .collect()
 }
 
 /// Expand local observance onsets (DTSTART, RRULE and RDATE), retaining
 /// the evaluation window and the latest preceding onset. UNTIL uses UTC.
 fn parse_occurrences_from_timespan(
     properties: &[Property],
-    current_year: i32,
+    current_year: i16,
     offset_from: i32,
-    engine: Engine,
-) -> Result<Vec<NaiveDateTime>, CalendarError> {
+) -> Result<Vec<DateTime>, CalendarError> {
     let parse_local = |value: &str| {
-        NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").map_err(|e| CalendarError {
+        DateTime::strptime("%Y%m%dT%H%M%S", value).map_err(|e| CalendarError {
             msg: format!("Invalid observance date {value:?}: {e}"),
         })
     };
@@ -164,18 +129,17 @@ fn parse_occurrences_from_timespan(
                         .strip_prefix("UNTIL=")
                         .and_then(|v| v.strip_suffix('Z'))
                     {
-                        let utc =
-                            NaiveDateTime::parse_from_str(until, "%Y%m%dT%H%M%S").map_err(|e| {
-                                CalendarError {
-                                    msg: format!("Invalid timezone UNTIL: {e}"),
-                                }
-                            })?;
+                        let utc = DateTime::strptime("%Y%m%dT%H%M%S", until).map_err(|e| {
+                            CalendarError {
+                                msg: format!("Invalid timezone UNTIL: {e}"),
+                            }
+                        })?;
                         let local = utc
-                            .checked_add_signed(chrono::Duration::seconds(i64::from(offset_from)))
-                            .ok_or_else(|| CalendarError {
+                            .checked_add(SignedDuration::from_secs(i64::from(offset_from)))
+                            .map_err(|_| CalendarError {
                                 msg: "Timezone UNTIL out of range".into(),
                             })?;
-                        Ok(format!("UNTIL={}", local.format("%Y%m%dT%H%M%S")))
+                        Ok(format!("UNTIL={}", local.strftime("%Y%m%dT%H%M%S")))
                     } else {
                         Ok(part.to_string())
                     }
@@ -186,7 +150,7 @@ fn parse_occurrences_from_timespan(
         let rule_props = vec![rule, start.clone()];
         // There is also no EXDATE as far as I can tell from the spec so we don't try to parse it
         let event_as_string = properties_to_string(&rule_props);
-        let ruleset = engine.expand(&event_as_string, current_year + 2)?;
+        let ruleset = recurrence::expand(&event_as_string, current_year + 2)?;
         // Keep the last onset before the window as well as onsets inside it.
         // An ended observance still determines the offset until a later change.
         let mut previous = None;
@@ -195,9 +159,9 @@ fn parse_occurrences_from_timespan(
             .take_while(|d| d.year() < current_year + 2)
         {
             if dt.year() < current_year - 2 {
-                previous = Some(dt.naive_local());
+                previous = Some(dt);
             } else {
-                dates.push(dt.naive_local());
+                dates.push(dt);
             }
         }
         dates.extend(previous);
@@ -215,11 +179,10 @@ fn parse_occurrences_from_timespan(
 
 /// Merge any number of STANDARD/DAYLIGHT observances into a UTC timeline.
 /// The first retained onset's TZOFFSETFROM supplies the initial offset.
-fn parse_timespansets(
+fn parse_transition_table(
     vtimezone: &IcalTimeZone,
-    evaluation_year: i32,
-    engine: Engine,
-) -> Result<FixedTimespanSet, CalendarError> {
+    evaluation_year: i16,
+) -> Result<TransitionTable, CalendarError> {
     // convert the ical timezone transitions into our own struct
     let transitions: Vec<TimezoneTransition> = vtimezone
         .transitions
@@ -234,12 +197,17 @@ fn parse_timespansets(
     // generate all timestamps of all transition points for the available timestamps starting at the provided DTSTART times
     let mut transition_points: Vec<TransitionPoint> = vec![];
     for (pos, transition) in transitions.iter().enumerate() {
-        match parse_occurrences_from_timespan(&transition.properties, evaluation_year, transition.offsetfrom, engine) {
+        match parse_occurrences_from_timespan(&transition.properties, evaluation_year, transition.offsetfrom) {
             Ok(occurrences) => {
                 for dt in occurrences {
+                    // An observance onset uses the offset in effect before the change.
+                    let timestamp = Offset::from_seconds(transition.offsetfrom)
+                        .and_then(|offset| offset.to_timestamp(dt))
+                        .map_err(|error| CalendarError {
+                            msg: format!("Invalid observance onset {dt}: {error}"),
+                        })?;
                     transition_points.push(TransitionPoint {
-                        // An observance onset uses the offset in effect before the change.
-                        timestamp: dt.and_utc().timestamp() - i64::from(transition.offsetfrom),
+                        timestamp: timestamp.as_second(),
                         transition_index: pos,
                     })
                 }
@@ -268,22 +236,14 @@ fn parse_timespansets(
         .first()
         .map(|p| transitions[p.transition_index].offsetfrom)
         .unwrap_or(transitions[0].offsetfrom);
-    Ok(FixedTimespanSet {
-        first: FixedTimespan {
-            utc_offset: initial_offset,
-            dst_offset: 0,
-            name: "",
-        },
-        rest: transition_points
-            .iter()
-            .map(|transition_point| {
+    Ok(TransitionTable {
+        initial_offset,
+        transitions: transition_points
+            .into_iter()
+            .map(|point| {
                 (
-                    transition_point.timestamp,
-                    FixedTimespan {
-                        utc_offset: transitions[transition_point.transition_index].offsetto,
-                        dst_offset: 0,
-                        name: "", // name is irrelevant here
-                    },
+                    point.timestamp,
+                    transitions[point.transition_index].offsetto,
                 )
             })
             .collect(),
@@ -403,7 +363,7 @@ fn offset_to_seconds(offset: String) -> Result<i32, CalendarError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono_tz::Europe::{Berlin, Dublin, Vienna};
+    use jiff::Timestamp;
 
     #[test]
     fn signed_offsets_include_minutes_and_optional_seconds() {
@@ -447,13 +407,11 @@ mod tests {
                         &format!("FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU;UNTIL={bound}"),
                     ),
                 ];
-                let dates =
-                    parse_occurrences_from_timespan(&properties, 2024, offset, Engine::Upstream)
-                        .unwrap();
+                let dates = parse_occurrences_from_timespan(&properties, 2024, offset).unwrap();
                 assert_eq!(dates.len(), expected_len, "{offset}: {bound}");
-                assert_eq!(dates[0].to_string(), "2023-03-26 02:00:00");
+                assert_eq!(dates[0].to_string(), "2023-03-26T02:00:00");
                 if expected_len == 2 {
-                    assert_eq!(dates[1].to_string(), "2024-03-31 02:00:00");
+                    assert_eq!(dates[1].to_string(), "2024-03-31T02:00:00");
                 }
             }
         }
@@ -468,40 +426,42 @@ mod tests {
             .unwrap();
         let zones = parse_ical_timezones(&calendar, 2024).unwrap();
         let actual: Vec<_> = zones["Test"]
-            .timespanset
-            .rest
+            .transitions
             .iter()
             .map(|(ts, _)| *ts)
             .collect();
         let expected: Vec<_> = ["2024-03-31T01:00:00Z", "2024-10-27T01:00:00Z"]
             .iter()
-            .map(|s| DateTime::parse_from_rfc3339(s).unwrap().timestamp())
+            .map(|s| s.parse::<Timestamp>().unwrap().as_second())
             .collect();
         assert_eq!(actual, expected);
     }
 
     #[test]
     fn parses_iana_strings() {
-        assert_eq!(Berlin, parse_standard_tz("Europe/Berlin").unwrap());
+        assert_eq!(
+            TimeZone::get("Europe/Berlin").unwrap(),
+            parse_standard_tz("Europe/Berlin").unwrap()
+        );
     }
 
     #[test]
     fn parses_windows_strings() {
         assert_eq!(
-            Berlin,
+            TimeZone::get("Europe/Berlin").unwrap(),
             parse_standard_tz("W. Europe Standard Time").unwrap()
         );
     }
 
     #[test]
-    fn parses_fucked_windows_strings() {
+    fn parses_exchange_display_names() {
         assert_eq!(
-            Vienna,
+            TimeZone::get("Europe/Vienna").unwrap(),
             parse_standard_tz("(UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna")
                 .unwrap()
         );
         assert_eq!(
-            Dublin,
+            TimeZone::get("Europe/Dublin").unwrap(),
             parse_standard_tz("(UTC+00:00) Dublin, Edinburgh, Lisbon, London").unwrap()
         );
     }

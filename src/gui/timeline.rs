@@ -4,8 +4,8 @@ use crate::gui::styles::{
     event_palette, load_css, style_label, style_label_with_css, CURRENT_TIME_MARKER, TEXT_SUBTLE,
     TIMELINE_BACKGROUND, TIMELINE_GRID, TIMELINE_GRID_STRONG, TIMELINE_RAIL,
 };
-use chrono::prelude::*;
 use gtk::prelude::*;
+use jiff::{tz::TimeZone, Timestamp};
 
 pub const HOUR_HEIGHT: i32 = 80;
 pub const TIMELINE_MIN_WIDTH: i32 = 600;
@@ -30,10 +30,10 @@ fn event_vertical_geometry(
 }
 
 fn event_start_and_duration_minutes(event: &Event, start_hour: i32) -> (i32, i32) {
-    let event_start = event.start_timestamp.with_timezone(&Local);
-    let event_end = event.end_timestamp.with_timezone(&Local);
+    let event_start = &event.start_timestamp;
+    let event_end = &event.end_timestamp;
     let start_minutes = (event_start.hour() as i32 - start_hour) * 60 + event_start.minute() as i32;
-    let duration_minutes = event_end.signed_duration_since(event_start).num_minutes() as i32;
+    let duration_minutes = event_end.duration_since(event_start).as_mins() as i32;
 
     (start_minutes, duration_minutes)
 }
@@ -204,13 +204,13 @@ fn event_button_text(event: &Event, show_time: bool, compact: bool) -> String {
 }
 
 fn event_time_range(event: &Event) -> String {
-    let event_start = event.start_timestamp.with_timezone(&Local);
-    let event_end = event.end_timestamp.with_timezone(&Local);
+    let event_start = &event.start_timestamp;
+    let event_end = &event.end_timestamp;
 
     format!(
         "{} - {}",
-        event_start.format("%H:%M"),
-        event_end.format("%H:%M")
+        event_start.strftime("%H:%M"),
+        event_end.strftime("%H:%M")
     )
 }
 
@@ -424,7 +424,13 @@ impl TimelineView {
         button
     }
 
-    pub fn new(events: Vec<Event>, start_hour: i32, end_hour: i32, is_today: bool) -> Self {
+    pub fn new(
+        events: Vec<Event>,
+        start_hour: i32,
+        end_hour: i32,
+        is_today: bool,
+        local_tz: &TimeZone,
+    ) -> Self {
         let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
         container.set_margin_start(12);
         container.set_margin_end(12);
@@ -541,7 +547,7 @@ impl TimelineView {
         }
 
         if is_today {
-            let now = Local::now();
+            let now = local_tz.to_datetime(Timestamp::now());
             let current_hour = now.hour() as i32;
             let current_minute = now.minute() as i32;
             if current_hour >= start_hour && current_hour <= end_hour {
@@ -593,7 +599,7 @@ impl TimelineView {
 mod tests {
     use super::*;
     use crate::domain::{EventMetadata, Participant, ResponseStatus};
-    use chrono_tz::Tz;
+    use jiff::ZonedDateTime;
 
     #[test]
     fn adjacent_event_geometry_expands_into_shared_boundary() {
@@ -628,13 +634,16 @@ mod tests {
         assert_eq!(event_button_width(4, 10), 200);
     }
 
-    fn local_datetime(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Tz> {
-        // Fixtures describe displayed wall-clock times, regardless of the host timezone.
-        // Store them in UTC to exercise the formatter's conversion back to Local.
-        Local
-            .with_ymd_and_hms(year, month, day, hour, minute, 0)
+    fn local_datetime(year: i16, month: u32, day: u32, hour: u32, minute: u32) -> ZonedDateTime {
+        TimeZone::get("Europe/Berlin")
             .unwrap()
-            .with_timezone(&chrono_tz::UTC)
+            .to_zoned_datetime(jiff::civil::date(year, month as i8, day as i8).at(
+                hour as i8,
+                minute as i8,
+                0,
+                0,
+            ))
+            .unwrap()
     }
 
     fn event(summary: &str, start_hour: u32, start_minute: u32, end_minute: u32) -> Event {
@@ -751,7 +760,7 @@ mod tests {
             UID:location-only@example.test\r\nSUMMARY:Planning\r\n\
             DTSTART:20260929T071500Z\r\nDTEND:20260929T080000Z\r\n\
             LOCATION:Building A\\, Room 12\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        let events = crate::meeters_ical::extract_events(calendar, &chrono_tz::UTC, false).unwrap();
+        let events = crate::meeters_ical::extract_events(calendar, &TimeZone::UTC, false).unwrap();
         assert_eq!(events.len(), 1);
         let event = &events[0];
         assert!(event.metadata.rooms.is_empty());
@@ -780,7 +789,7 @@ mod tests {
         );
         for use_zoommtg in [false, true] {
             let events =
-                crate::meeters_ical::extract_events(&calendar, &chrono_tz::UTC, use_zoommtg)
+                crate::meeters_ical::extract_events(&calendar, &TimeZone::UTC, use_zoommtg)
                     .unwrap();
             let event = &events[0];
             let expected_url = if use_zoommtg {

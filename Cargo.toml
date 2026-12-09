@@ -14,8 +14,6 @@ include = ["assets/*"]
 
 [dependencies]
 base64 = "=0.23.1"
-chrono = "=0.4.45"
-chrono-tz = "=0.10.4"
 dbus = "=0.9.12"
 dbus-crossroads = "=0.5.3"
 dotenvy = "=0.15.7"
@@ -23,12 +21,13 @@ glib = "=0.22.11"
 # Keep newer GTK API features disabled: release binaries must support Ubuntu 22.04.
 gtk = { package = "gtk4", version = "=0.11.5" }
 ical = { version = "=0.11.0", default-features = false, features = ["ical"] }
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tzdb-bundle-always", "tz-system"] }
 ksni = { version = "=0.3.8", default-features = false, features = ["async-io", "blocking"] }
 log = "=0.4.35"
 notify-rust = { version = "=4.19.0", default-features = false, features = ["dbus"] }
+occur = "=0.2.0"
 regex = "=1.13.2"
 roxmltree = "=0.20.0"
-rrule = "=0.14.0"
 ureq = "=3.6.0"
 async-channel = "=2.5.0"
 html2text = "=0.15.5"

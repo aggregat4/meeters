@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use base64::prelude::*;
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
-use chrono_tz::Tz;
+use jiff::{civil::DateTime, tz::TimeZone, Timestamp, ZonedDateTime};
 use roxmltree::{Document, Node};
 use ureq::Agent;
 
@@ -27,8 +26,8 @@ struct CalendarItemSummary {
     change_key: Option<String>,
     summary: String,
     location: String,
-    start_timestamp: DateTime<Tz>,
-    end_timestamp: DateTime<Tz>,
+    start_timestamp: ZonedDateTime,
+    end_timestamp: ZonedDateTime,
     all_day: bool,
 }
 
@@ -51,9 +50,9 @@ pub fn fetch_events(
     agent: &Agent,
     config: &EwsConfig,
     password: &str,
-    local_tz: &Tz,
-    start_time: DateTime<Tz>,
-    end_time: DateTime<Tz>,
+    local_tz: &TimeZone,
+    start_time: &ZonedDateTime,
+    end_time: &ZonedDateTime,
     use_zoommtg: bool,
 ) -> Result<Vec<Event>, EwsError> {
     let find_response = post_soap(
@@ -115,9 +114,9 @@ pub fn fetch_event_summaries(
     agent: &Agent,
     config: &EwsConfig,
     password: &str,
-    local_tz: &Tz,
-    start_time: DateTime<Tz>,
-    end_time: DateTime<Tz>,
+    local_tz: &TimeZone,
+    start_time: &ZonedDateTime,
+    end_time: &ZonedDateTime,
 ) -> Result<Vec<Event>, EwsError> {
     let response = post_soap(
         agent,
@@ -203,7 +202,7 @@ fn post_soap(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn find_item_request(start_time: DateTime<Tz>, end_time: DateTime<Tz>) -> String {
+fn find_item_request(start_time: &ZonedDateTime, end_time: &ZonedDateTime) -> String {
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
@@ -281,7 +280,7 @@ fn get_item_request(items: &[CalendarItemSummary]) -> String {
 
 fn parse_find_item_response(
     response: &str,
-    local_tz: &Tz,
+    local_tz: &TimeZone,
 ) -> Result<Vec<CalendarItemSummary>, EwsError> {
     let doc = Document::parse(response)
         .map_err(|e| EwsError::Other(format!("Could not parse EWS FindItem response: {}", e)))?;
@@ -295,7 +294,7 @@ fn parse_find_item_response(
 
 fn parse_calendar_item_summary(
     node: Node<'_, '_>,
-    local_tz: &Tz,
+    local_tz: &TimeZone,
 ) -> Result<CalendarItemSummary, EwsError> {
     let item_id = child(node, "ItemId").ok_or_else(|| {
         EwsError::Other("EWS calendar item did not include an ItemId".to_string())
@@ -442,23 +441,26 @@ fn child_text(node: Node<'_, '_>, name: &str) -> Option<String> {
     child(node, name).and_then(|child| child.text().map(|text| text.to_string()))
 }
 
-fn parse_ews_datetime(value: &str, local_tz: &Tz) -> Result<DateTime<Tz>, EwsError> {
-    if let Ok(datetime) = DateTime::parse_from_rfc3339(value) {
-        return Ok(datetime.with_timezone(local_tz));
+fn parse_ews_datetime(value: &str, local_tz: &TimeZone) -> Result<ZonedDateTime, EwsError> {
+    if let Ok(timestamp) = value.parse::<Timestamp>() {
+        return Ok(timestamp.to_zoned_datetime(local_tz.clone()));
     }
 
-    let naive = NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S")
-        .map_err(|e| EwsError::Other(format!("Could not parse EWS datetime '{}': {}", value, e)))?;
+    let local = DateTime::strptime("%Y-%m-%dT%H:%M:%S", value).map_err(|error| {
+        EwsError::Other(format!("Could not parse EWS datetime '{value}': {error}"))
+    })?;
     local_tz
-        .from_local_datetime(&naive)
-        .single()
-        .ok_or_else(|| EwsError::Other(format!("EWS datetime '{}' is ambiguous", value)))
+        .to_ambiguous_zoned_datetime(local)
+        .unambiguous()
+        .map_err(|error| {
+            EwsError::Other(format!(
+                "Could not resolve local EWS datetime '{value}': {error}"
+            ))
+        })
 }
 
-fn ews_datetime(value: DateTime<Tz>) -> String {
-    value
-        .with_timezone(&Utc)
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+fn ews_datetime(value: &ZonedDateTime) -> String {
+    value.timestamp().strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 fn xml_escape_attr(value: &str) -> String {
@@ -486,7 +488,6 @@ fn strip_html_tags(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Timelike;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -545,14 +546,16 @@ mod tests {
                 )
                 .unwrap();
             });
-            let tz = chrono_tz::Europe::Berlin;
+            let tz = TimeZone::get("Europe/Berlin").unwrap();
             let result = fetch_event_summaries(
                 &http_agent(Duration::from_secs(2)),
                 &config,
                 "test-password",
                 &tz,
-                tz.with_ymd_and_hms(2026, 10, 25, 0, 0, 0).unwrap(),
-                tz.with_ymd_and_hms(2026, 10, 26, 0, 0, 0).unwrap(),
+                &tz.to_zoned_datetime(jiff::civil::date(2026, 10, 25).at(0, 0, 0, 0))
+                    .unwrap(),
+                &tz.to_zoned_datetime(jiff::civil::date(2026, 10, 26).at(0, 0, 0, 0))
+                    .unwrap(),
             );
             if complete == "true" {
                 let events = result.unwrap();
@@ -755,6 +758,16 @@ mod tests {
     }
 
     #[test]
+    fn converts_absolute_ews_times_with_the_configured_zone_rules() {
+        let zone = TimeZone::get("America/Vancouver").unwrap();
+        let utc = parse_ews_datetime("2026-12-15T16:00:00Z", &zone).unwrap();
+        let local = parse_ews_datetime("2026-12-15T09:00:00", &zone).unwrap();
+        assert_eq!(utc.hour(), 9);
+        assert_eq!(utc.timestamp(), local.timestamp());
+        assert!(parse_ews_datetime("2024-11-03T01:30:00", &zone).is_err());
+    }
+
+    #[test]
     fn parses_calendar_item_summary() {
         let xml = r#"<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"
@@ -782,7 +795,8 @@ mod tests {
   </s:Body>
 </s:Envelope>"#;
 
-        let items = parse_find_item_response(xml, &chrono_tz::Europe::Berlin).unwrap();
+        let items =
+            parse_find_item_response(xml, &TimeZone::get("Europe/Berlin").unwrap()).unwrap();
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "abc");

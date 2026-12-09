@@ -1,47 +1,36 @@
-//! Recurrence engines operate on calendar fields. Meeters owns timezone
-//! resolution, exclusions and overrides; UTC here is only a field carrier.
+//! Occur expands civil fields. Meeters resolves time zones, exclusions and overrides.
 use crate::domain::CalendarError;
-use chrono::TimeZone;
-use chrono::{DateTime, Datelike};
-use chrono_tz::Tz;
-use chrono_tz::UTC;
+use jiff::{civil, tz::TimeZone, Timestamp};
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Engine {
-    Upstream,
+pub(crate) fn expand(input: &str, end_year: i16) -> Result<Vec<civil::DateTime>, CalendarError> {
+    let error = |message| CalendarError {
+        msg: format!("error in RRULE parsing: {message}"),
+    };
+    let input = utc_carrier_input(input)?;
+    let set = occur::sets::RecurrenceSet::parse(&input).map_err(|e| error(e.to_string()))?;
+    let start = set
+        .dtstart()
+        .to_occurrence()
+        .map_err(|e| error(e.to_string()))?
+        .key();
+    let end = civil::DateTime::new(end_year, 1, 1, 0, 0, 0, 0)
+        .and_then(|date| TimeZone::UTC.to_timestamp(date))
+        .map_err(|e| error(e.to_string()))?
+        .as_second();
+    set.between_keys(start, end)
+        .map_err(|e| error(e.to_string()))?
+        .into_iter()
+        .map(|occurrence| {
+            Timestamp::from_second(occurrence.key())
+                .map(|time| TimeZone::UTC.to_datetime(time))
+                .map_err(|e| error(e.to_string()))
+        })
+        .collect()
 }
 
-impl Engine {
-    /// Expand up to (but excluding) `end_year`. Iterate rather than calling
-    /// all(), so a recurrence without UNTIL/COUNT stops at the application window.
-    pub(crate) fn expand(
-        self,
-        input: &str,
-        end_year: i32,
-    ) -> Result<Vec<DateTime<Tz>>, CalendarError> {
-        let error = |e| CalendarError {
-            msg: format!("error in RRULE parsing: {e}"),
-        };
-        match self {
-            Self::Upstream => {
-                let input = upstream_input(input)?;
-                let set = input
-                    .parse::<rrule::RRuleSet>()
-                    .map_err(|e| error(e.to_string()))?;
-                Ok((&set)
-                    .into_iter()
-                    .take_while(|d| d.year() < end_year)
-                    .map(|d| UTC.from_utc_datetime(&d.naive_local()))
-                    .collect())
-            }
-        }
-    }
-}
-
-/// Upstream defaults floating dates to the host timezone. Explicit UTC avoids
-/// that: the fields are already in the source timezone, not real UTC instants.
-/// DATE values are represented as midnight, matching the fork's date expansion.
-fn upstream_input(input: &str) -> Result<String, CalendarError> {
+/// Normalize date and date-time inputs to one recurrence frame. UTC here
+/// carries source civil fields. DATE values use midnight.
+fn utc_carrier_input(input: &str) -> Result<String, CalendarError> {
     fn stamp(value: &str) -> String {
         if value.len() == 8 {
             format!("{value}T000000Z")
@@ -102,29 +91,25 @@ mod tests {
             ("DTSTART:20210316T093000Z\nRRULE:FREQ=WEEKLY;UNTIL=20210511T093000Z;INTERVAL=1;BYDAY=TU;WKST=MO", 9, "2021-03-16T09:30:00+00:00", "2021-05-11T09:30:00+00:00"),
             ("DTSTART;VALUE=DATE:20211206\nRRULE:FREQ=YEARLY;UNTIL=20221205T230000Z;INTERVAL=1;BYMONTHDAY=6;BYMONTH=12", 1, "2021-12-06T00:00:00+00:00", "2021-12-06T00:00:00+00:00"),
         ] {
-            let dates = Engine::Upstream.expand(input, 2024).unwrap();
+            let dates = expand(input, 2024).unwrap();
             assert_eq!(dates.len(), count, "{input}");
-            assert_eq!(dates.first().unwrap().to_rfc3339(), first, "{input}");
-            assert_eq!(dates.last().unwrap().to_rfc3339(), last, "{input}");
+            assert_eq!(dates.first().unwrap().strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string(), first, "{input}");
+            assert_eq!(dates.last().unwrap().strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string(), last, "{input}");
         }
     }
 
     #[test]
     fn calendar_compatibility_unending_rule_stops_at_window() {
-        for engine in [Engine::Upstream] {
-            let dates = engine
-                .expand("DTSTART:20240101T090000Z\nRRULE:FREQ=YEARLY", 2027)
-                .unwrap();
-            let dates: Vec<_> = dates.iter().map(|d| d.to_rfc3339()).collect();
-            assert_eq!(
-                dates,
-                [
-                    "2024-01-01T09:00:00+00:00",
-                    "2025-01-01T09:00:00+00:00",
-                    "2026-01-01T09:00:00+00:00"
-                ]
-            );
-        }
+        let dates = expand("DTSTART:20240101T090000Z\nRRULE:FREQ=YEARLY", 2027).unwrap();
+        let dates: Vec<_> = dates.iter().map(|date| date.to_string()).collect();
+        assert_eq!(
+            dates,
+            [
+                "2024-01-01T09:00:00",
+                "2025-01-01T09:00:00",
+                "2026-01-01T09:00:00"
+            ]
+        );
     }
 
     #[test]
@@ -132,18 +117,22 @@ mod tests {
         for input in [
             "DTSTART:20240101T090000Z\nRRULE:FREQ=INVALID",
             "DTSTART:invalid\nRRULE:FREQ=DAILY;COUNT=2",
+            "DTSTART:20240101T090000Z\nRRULE:FREQ=WEEKLY;BYDAY=INVALID;COUNT=2",
         ] {
-            for engine in [Engine::Upstream] {
-                assert!(
-                    engine.expand(input, 2027).is_err(),
-                    "{engine:?} accepted {input}"
-                );
-            }
+            assert!(expand(input, 2027).is_err(), "accepted {input}");
         }
     }
+
     #[test]
-    fn calendar_compatibility_invalid_byday_returns_error() {
-        let input = "DTSTART:20240101T090000Z\nRRULE:FREQ=WEEKLY;BYDAY=INVALID;COUNT=2";
-        assert!(Engine::Upstream.expand(input, 2027).is_err());
+    fn calendar_compatibility_mismatched_dtstart_counts_as_first_occurrence() {
+        // RFC 5545 leaves a mismatched DTSTART undefined. Accept it using
+        // Occur's policy: include the start and let it consume one COUNT slot.
+        let input = "DTSTART:20240102T090000Z\nRRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3";
+        let days: Vec<_> = expand(input, 2025)
+            .unwrap()
+            .iter()
+            .map(|date| date.day())
+            .collect();
+        assert_eq!(days, [2, 8, 15]);
     }
 }

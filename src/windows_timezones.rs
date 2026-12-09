@@ -1,13 +1,13 @@
-use chrono_tz::Tz;
+use jiff::tz::TimeZone;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-pub static WINDOWS_TZ_TO_CHRONO_TZ: LazyLock<HashMap<String, Tz>> =
+pub static WINDOWS_TZ_TO_IANA: LazyLock<HashMap<String, TimeZone>> =
     LazyLock::new(read_windows_zones);
-pub static FUCKED_WINDOWS_TZ_TO_CHRONO_TZ: LazyLock<HashMap<String, Tz>> =
-    LazyLock::new(read_fucked_windows_zones);
+pub static EXCHANGE_TZ_TO_IANA: LazyLock<HashMap<String, TimeZone>> =
+    LazyLock::new(read_exchange_zones);
 
-fn read_windows_zones() -> HashMap<String, Tz> {
+fn read_windows_zones() -> HashMap<String, TimeZone> {
     let doc = roxmltree::Document::parse_with_options(
         WINDOWS_ZONES,
         roxmltree::ParsingOptions {
@@ -16,7 +16,7 @@ fn read_windows_zones() -> HashMap<String, Tz> {
         },
     )
     .unwrap();
-    let mut tzmap: HashMap<String, Tz> = HashMap::new();
+    let mut tzmap: HashMap<String, TimeZone> = HashMap::new();
     doc.descendants()
         .filter(|n| {
             n.has_tag_name("mapZone")
@@ -29,7 +29,7 @@ fn read_windows_zones() -> HashMap<String, Tz> {
             if let Some(iana_tzs) = n.attribute("type") {
                 iana_tzs
                     .split(' ')
-                    .for_each(|iana_tz| match iana_tz.parse::<Tz>() {
+                    .for_each(|iana_tz| match TimeZone::get(iana_tz) {
                         Ok(tz) => {
                             tzmap.insert(n.attribute("other").unwrap().to_string(), tz);
                         }
@@ -42,15 +42,15 @@ fn read_windows_zones() -> HashMap<String, Tz> {
     tzmap
 }
 
-fn read_fucked_windows_zones() -> HashMap<String, Tz> {
-    let mut tzmap: HashMap<String, Tz> = HashMap::new();
+fn read_exchange_zones() -> HashMap<String, TimeZone> {
+    let mut tzmap: HashMap<String, TimeZone> = HashMap::new();
     FUCKED_WINDOWS_ZONES.lines().for_each(|line| {
         let first_split: Vec<&str> = line.split('=').collect();
         let first = first_split[0];
         let iana = first_split[1];
         let second_split: Vec<&str> = first.split(';').collect();
         let fucked_windows = second_split[1];
-        match iana.parse::<Tz>() {
+        match TimeZone::get(iana) {
             Ok(fucked_tz) => {
                 tzmap.insert(fucked_windows.to_string(), fucked_tz);
             }

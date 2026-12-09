@@ -55,7 +55,8 @@ mod tests {
             .build();
         app.register(None::<&gtk::gio::Cancellable>).unwrap();
         let state = Arc::new(Mutex::new(RefreshState::new(10, "ICS")));
-        let mut manager = window::WindowManager::new(&app, 8, 20, 1, state);
+        let mut manager =
+            window::WindowManager::new(&app, 8, 20, 1, jiff::tz::TimeZone::UTC, state);
         manager.update_events(vec![Vec::new(), Vec::new()]);
         manager.show_window();
         let window = manager.current_window.clone().unwrap();

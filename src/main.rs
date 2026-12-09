@@ -1,21 +1,19 @@
 use std::collections::HashSet;
 use std::thread;
 
-use chrono::prelude::*;
-use chrono_tz::Tz;
 use gtk::prelude::*;
+use jiff::{tz::TimeZone, Span, Timestamp, ZonedDateTime};
 
 use crate::calendar_source::CalendarSource;
 use crate::config::Config;
-use crate::domain::{Event, RefreshState};
+use crate::domain::{CalendarError, Event, RefreshState};
 use crate::CalendarMessages::{DayEvents, EventNotification, RefreshStateChanged};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-mod binary_search;
 mod calendar_source;
+mod calendar_timezone;
 mod cli;
 mod config;
-mod custom_timezone;
 mod domain;
 mod ews;
 mod gui;
@@ -30,19 +28,20 @@ mod windows_timezones;
 use std::sync::Arc;
 
 fn get_events_for_interval(
-    events: Vec<Event>,
-    start_time: DateTime<Tz>,
-    end_time: DateTime<Tz>,
+    events: &[Event],
+    start_time: &ZonedDateTime,
+    end_time: &ZonedDateTime,
 ) -> Vec<Event> {
     let mut filtered_events = events
-        .into_iter()
+        .iter()
         .filter(|e| {
             if e.all_day && e.start_timestamp == e.end_timestamp {
-                e.start_timestamp >= start_time && e.start_timestamp <= end_time
+                &e.start_timestamp >= start_time && &e.start_timestamp < end_time
             } else {
-                e.start_timestamp < end_time && e.end_timestamp > start_time
+                &e.start_timestamp < end_time && &e.end_timestamp > start_time
             }
         })
+        .cloned()
         .collect::<Vec<_>>();
     filtered_events.sort_by(|a, b| Ord::cmp(&a.start_timestamp, &b.start_timestamp));
     filtered_events
@@ -61,16 +60,16 @@ enum CalendarMessages {
 struct EventNotificationKey {
     summary: String,
     meeturl: Option<String>,
-    start_timestamp: DateTime<Tz>,
-    end_timestamp: DateTime<Tz>,
+    start_timestamp: Timestamp,
+    end_timestamp: Timestamp,
 }
 
 fn event_notification_key(event: &Event) -> EventNotificationKey {
     EventNotificationKey {
         summary: event.summary.clone(),
         meeturl: event.meeturl.clone(),
-        start_timestamp: event.start_timestamp,
-        end_timestamp: event.end_timestamp,
+        start_timestamp: event.start_timestamp.timestamp(),
+        end_timestamp: event.end_timestamp.timestamp(),
     }
 }
 
@@ -88,19 +87,44 @@ fn send_calendar_message(
 
 fn events_to_notify<'a>(
     events: &'a [Event],
-    now: DateTime<Local>,
+    now: Timestamp,
     warning_time_seconds: i64,
     notified_event_keys: &HashSet<EventNotificationKey>,
 ) -> Vec<&'a Event> {
     events
         .iter()
         .filter(|event| {
-            let time_distance_from_now = event.start_timestamp.signed_duration_since(now);
-            time_distance_from_now.num_seconds() > 0
-                && time_distance_from_now.num_seconds() <= warning_time_seconds
+            let time_distance_from_now = event.start_timestamp.timestamp().duration_since(now);
+            time_distance_from_now.as_secs() > 0
+                && time_distance_from_now.as_secs() <= warning_time_seconds
                 && !notified_event_keys.contains(&event_notification_key(event))
         })
         .collect()
+}
+
+fn calendar_day_boundaries(
+    now: Timestamp,
+    local_tz: &TimeZone,
+    future_days: i32,
+) -> Result<Vec<ZonedDateTime>, CalendarError> {
+    let today = local_tz.to_datetime(now).date();
+    let boundary = |offset| {
+        let days = Span::new().try_days(offset)?;
+        let date = today.checked_add(days)?;
+        local_tz.to_zoned_datetime(date.at(0, 0, 0, 0))
+    };
+    let last_offset = i64::from(future_days) + 1;
+    // Validate the far endpoint before walking the intervening days.
+    let make_error = |error| CalendarError {
+        msg: format!("calendar day window out of range: {error}"),
+    };
+    let end = boundary(last_offset).map_err(make_error)?;
+    let mut boundaries = (0..last_offset)
+        .map(boundary)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(make_error)?;
+    boundaries.push(end);
+    Ok(boundaries)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -164,6 +188,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.start_hour,
         config.end_hour,
         config.future_days,
+        local_tz.clone(),
         Arc::clone(&refresh_state),
     )?;
 
@@ -269,72 +294,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .as_millis();
             if last_download_time == 0 || current_time - last_download_time > polling_interval_ms {
                 last_download_time = current_time;
-                let local_date = Local::now().date_naive();
-                let fetch_start = local_tz
-                    .with_ymd_and_hms(
-                        local_date.year(),
-                        local_date.month(),
-                        local_date.day(),
-                        0,
-                        0,
-                        0,
-                    )
-                    .unwrap();
-                let fetch_end_date = local_date + chrono::Duration::days(future_days as i64);
-                let fetch_end = local_tz
-                    .with_ymd_and_hms(
-                        fetch_end_date.year(),
-                        fetch_end_date.month(),
-                        fetch_end_date.day(),
-                        23,
-                        59,
-                        59,
-                    )
-                    .unwrap();
-                match calendar_source.fetch_events(&local_tz, use_zoommtg, fetch_start, fetch_end) {
-                    Ok(events) => {
+                let result = calendar_day_boundaries(Timestamp::now(), &local_tz, future_days)
+                    .and_then(|boundaries| {
+                        let events = calendar_source.fetch_events(
+                            &local_tz,
+                            use_zoommtg,
+                            &boundaries[0],
+                            boundaries
+                                .last()
+                                .expect("calendar has a final day boundary"),
+                        )?;
+                        Ok((events, boundaries))
+                    });
+                match result {
+                    Ok((events, boundaries)) => {
                         {
                             let mut state = refresh_state.lock().unwrap();
                             state.record_success(events.len());
                         }
                         log::info!("successfully got {} events", events.len());
 
-                        // Get events for each day
-                        let mut day_events = Vec::new();
-
-                        // Process each day
-                        for day_offset in 0..=future_days {
-                            let day_date = local_date + chrono::Duration::days(day_offset as i64);
-                            let day_start = local_tz
-                                .with_ymd_and_hms(
-                                    day_date.year(),
-                                    day_date.month(),
-                                    day_date.day(),
-                                    0,
-                                    0,
-                                    0,
-                                )
-                                .unwrap();
-                            let day_end = local_tz
-                                .with_ymd_and_hms(
-                                    day_date.year(),
-                                    day_date.month(),
-                                    day_date.day(),
-                                    23,
-                                    59,
-                                    59,
-                                )
-                                .unwrap();
-                            let day_events_list =
-                                get_events_for_interval(events.clone(), day_start, day_end);
-                            log::debug!(
-                                "There are {} events for day {}: {:?}",
-                                day_events_list.len(),
-                                day_offset,
-                                day_events_list
-                            );
-                            day_events.push(day_events_list);
-                        }
+                        let day_events: Vec<_> = boundaries
+                            .windows(2)
+                            .map(|ends| get_events_for_interval(&events, &ends[0], &ends[1]))
+                            .collect();
 
                         // Store today's events for notifications
                         last_events = day_events[0].clone();
@@ -361,7 +344,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             // Notify once for each event that starts within the configured warning window.
-            let now = Local::now();
+            let now = Timestamp::now();
             let immediate_upcoming_events = events_to_notify(
                 &last_events,
                 now,
@@ -390,13 +373,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
 
-    fn berlin_datetime(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Tz> {
-        chrono_tz::Europe::Berlin
-            .with_ymd_and_hms(year, month, day, hour, minute, 0)
+    fn berlin_datetime(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> ZonedDateTime {
+        TimeZone::get("Europe/Berlin")
+            .unwrap()
+            .to_zoned_datetime(jiff::civil::date(year, month, day).at(hour, minute, 0, 0))
             .unwrap()
     }
 
-    fn event(summary: &str, start_timestamp: DateTime<Tz>, end_timestamp: DateTime<Tz>) -> Event {
+    fn event(summary: &str, start_timestamp: ZonedDateTime, end_timestamp: ZonedDateTime) -> Event {
         Event {
             summary: summary.to_string(),
             description: String::new(),
@@ -411,8 +395,8 @@ mod tests {
 
     fn all_day_event(
         summary: &str,
-        start_timestamp: DateTime<Tz>,
-        end_timestamp: DateTime<Tz>,
+        start_timestamp: ZonedDateTime,
+        end_timestamp: ZonedDateTime,
     ) -> Event {
         Event {
             all_day: true,
@@ -422,12 +406,28 @@ mod tests {
 
     fn filter_summaries(events: Vec<Event>) -> Vec<String> {
         let start = berlin_datetime(2026, 4, 27, 0, 0);
-        let end = berlin_datetime(2026, 4, 27, 23, 59);
+        let end = berlin_datetime(2026, 4, 28, 0, 0);
 
-        get_events_for_interval(events, start, end)
+        get_events_for_interval(&events, &start, &end)
             .into_iter()
             .map(|event| event.summary)
             .collect()
+    }
+
+    #[test]
+    fn calendar_day_window_uses_the_configured_date_and_civil_midnights() {
+        let now = "2024-03-10T07:30:00Z".parse().unwrap();
+        let zone = TimeZone::get("America/Vancouver").unwrap();
+        let boundaries = calendar_day_boundaries(now, &zone, 1).unwrap();
+        let utc: Vec<_> = boundaries.iter().map(|day| day.timestamp()).collect();
+        assert_eq!(
+            utc,
+            [
+                "2024-03-09T08:00:00Z".parse::<Timestamp>().unwrap(),
+                "2024-03-10T08:00:00Z".parse().unwrap(),
+                "2024-03-11T07:00:00Z".parse().unwrap(),
+            ]
+        );
     }
 
     #[test]
@@ -456,7 +456,7 @@ mod tests {
     fn interval_filter_excludes_events_starting_at_interval_end() {
         let summaries = filter_summaries(vec![event(
             "starts after day",
-            berlin_datetime(2026, 4, 27, 23, 59),
+            berlin_datetime(2026, 4, 28, 0, 0),
             berlin_datetime(2026, 4, 28, 1, 0),
         )]);
 
@@ -497,6 +497,15 @@ mod tests {
     }
 
     #[test]
+    fn interval_filter_excludes_all_day_events_at_the_next_day_boundary() {
+        let midnight = berlin_datetime(2026, 4, 28, 0, 0);
+        let summaries =
+            filter_summaries(vec![all_day_event("tomorrow", midnight.clone(), midnight)]);
+
+        assert!(summaries.is_empty());
+    }
+
+    #[test]
     fn interval_filter_sorts_events_by_start_time() {
         let summaries = filter_summaries(vec![
             event(
@@ -516,10 +525,12 @@ mod tests {
 
     #[test]
     fn notification_candidate_selects_next_event_inside_warning_window() {
-        let now = berlin_datetime(2026, 4, 27, 9, 0).with_timezone(&Local);
+        let now = berlin_datetime(2026, 4, 27, 9, 0).timestamp();
         let candidate = event(
             "candidate",
-            berlin_datetime(2026, 4, 27, 9, 0) + chrono::Duration::seconds(30),
+            berlin_datetime(2026, 4, 27, 9, 0)
+                .checked_add(jiff::SignedDuration::from_secs(30))
+                .unwrap(),
             berlin_datetime(2026, 4, 27, 9, 30),
         );
         let too_late = event(
@@ -538,15 +549,19 @@ mod tests {
 
     #[test]
     fn notification_candidates_include_same_start_time_events() {
-        let now = berlin_datetime(2026, 4, 27, 9, 0).with_timezone(&Local);
+        let now = berlin_datetime(2026, 4, 27, 9, 0).timestamp();
         let first = event(
             "first",
-            berlin_datetime(2026, 4, 27, 9, 0) + chrono::Duration::seconds(30),
+            berlin_datetime(2026, 4, 27, 9, 0)
+                .checked_add(jiff::SignedDuration::from_secs(30))
+                .unwrap(),
             berlin_datetime(2026, 4, 27, 9, 30),
         );
         let second = event(
             "second",
-            berlin_datetime(2026, 4, 27, 9, 0) + chrono::Duration::seconds(30),
+            berlin_datetime(2026, 4, 27, 9, 0)
+                .checked_add(jiff::SignedDuration::from_secs(30))
+                .unwrap(),
             berlin_datetime(2026, 4, 27, 10, 0),
         );
         let events = vec![first, second];
@@ -563,10 +578,12 @@ mod tests {
 
     #[test]
     fn notification_candidates_skip_already_notified_event() {
-        let now = berlin_datetime(2026, 4, 27, 9, 0).with_timezone(&Local);
+        let now = berlin_datetime(2026, 4, 27, 9, 0).timestamp();
         let already_notified = event(
             "already notified",
-            berlin_datetime(2026, 4, 27, 9, 0) + chrono::Duration::seconds(30),
+            berlin_datetime(2026, 4, 27, 9, 0)
+                .checked_add(jiff::SignedDuration::from_secs(30))
+                .unwrap(),
             berlin_datetime(2026, 4, 27, 9, 30),
         );
         let notified_event_keys = HashSet::from([event_notification_key(&already_notified)]);

@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 
-use chrono_tz::Tz;
+use jiff::tz::TimeZone;
 
 /// Time between two ical calendar download in milliseconds
 const DEFAULT_POLLING_INTERVAL_MS: u128 = 2 * 60 * 1000;
@@ -21,7 +21,7 @@ const DEFAULT_ICAL_USER_AGENT: &str =
 #[derive(Debug)]
 pub struct Config {
     pub local_tz_iana: String,
-    pub local_tz: Tz,
+    pub local_tz: TimeZone,
     pub calendar_source: CalendarSourceConfig,
     pub show_event_notification: bool,
     pub use_zoommtg: bool,
@@ -111,7 +111,7 @@ impl Config {
     {
         let local_tz_iana =
             lookup("MEETERS_LOCAL_TIMEZONE").unwrap_or_else(|| DEFAULT_LOCAL_TIMEZONE.to_string());
-        let local_tz = local_tz_iana.parse::<Tz>().map_err(|e| {
+        let local_tz = TimeZone::get(&local_tz_iana).map_err(|e| {
             ConfigError::new(format!(
                 "MEETERS_LOCAL_TIMEZONE must be a valid IANA timezone identifier, got '{}': {}",
                 local_tz_iana, e

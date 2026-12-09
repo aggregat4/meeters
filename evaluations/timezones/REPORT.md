@@ -1,6 +1,9 @@
 # Timezone library evaluation for Meeters
 
-Evaluated 2026-09-15. Production code and dependencies are unchanged.
+This report and [recorded output](results.txt) describe the September 2026
+evaluation. Use revision `fb4d36e` to reproduce that comparison. On the current
+branch the same command runs the Jiff and Occur verifier, which checks embedded
+timezone transitions, gaps, and folds against the transition tables.
 
 ### Follow-up decision — 2026-09-16
 
@@ -141,9 +144,9 @@ The evaluation encoder writes a minimal TZif v2 representation with a reduced 32
 
 **Decision:** the earlier custom-zone concern is valid, but it does not rule out Jiff. The experiment establishes a viable bridge. I recommend exploring that bridge next, with tz-rs as the lower-effort choice if the desired scope remains strictly the current CustomTz implementation.
 
-## Reproduce
+## Reproduce the September comparison
 
-From the repository root:
+From the repository root at revision `fb4d36e`:
 
 ```sh
 cargo run --release --manifest-path evaluations/timezones/Cargo.toml --locked
@@ -151,4 +154,4 @@ cargo run --release --manifest-path evaluations/timezones/Cargo.toml --locked
 
 The program runs assertions and exits unsuccessfully on a custom-backend disagreement. Named-zone differences are reported rather than asserted away, because database versions and tzfile's known limitation intentionally differ. It requires system zoneinfo files under `/usr/share/zoneinfo`; those files are not pinned by Cargo.lock, so IANA results can change with OS updates. The approved source-tree fixtures are used; the private raw calendar is never read.
 
-The harness uses `cargo run`, not Rust's test harness, because it imports production modules without their application-wide unit-test dependencies. See [source](src/main.rs), [locked dependencies](Cargo.lock), and [recorded output](results.txt). No runtime replacement or production test coverage is claimed by merely adding this experiment.
+The historical harness imports production modules without their application-wide unit-test dependencies. The [recorded output](results.txt) is available on this branch.

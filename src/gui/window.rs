@@ -1,8 +1,8 @@
 use crate::domain::{Event, RefreshState};
 use crate::gui::styles::{style_label_with_css, TEXT_PRIMARY};
 use crate::gui::timeline::{TimelineView, DAY_MIN_WIDTH, HOUR_HEIGHT};
-use chrono::prelude::*;
 use gtk::prelude::*;
+use jiff::{tz::TimeZone, Span, Timestamp};
 use std::sync::{Arc, Mutex};
 
 fn calculate_window_height(start_hour: i32, end_hour: i32) -> i32 {
@@ -17,6 +17,7 @@ pub struct WindowManager {
     start_hour: i32,
     end_hour: i32,
     future_days: i32,
+    local_tz: TimeZone,
 }
 
 impl WindowManager {
@@ -25,6 +26,7 @@ impl WindowManager {
         start_hour: i32,
         end_hour: i32,
         future_days: i32,
+        local_tz: TimeZone,
         refresh_state: Arc<Mutex<RefreshState>>,
     ) -> Self {
         WindowManager {
@@ -35,6 +37,7 @@ impl WindowManager {
             start_hour,
             end_hour,
             future_days,
+            local_tz,
         }
     }
 
@@ -50,20 +53,24 @@ impl WindowManager {
         }
     }
 
-    fn day_label_text(day_index: usize) -> String {
+    fn day_label_text(&self, day_index: usize) -> String {
         if day_index == 0 {
             "Today".to_string()
         } else if day_index == 1 {
             "Tomorrow".to_string()
         } else {
-            let date = Local::now().date_naive() + chrono::Duration::days(day_index as i64);
-            format!("{}", date.format("%A, %B %d"))
+            let today = self.local_tz.to_datetime(Timestamp::now()).date();
+            Span::new()
+                .try_days(day_index as i64)
+                .and_then(|days| today.checked_add(days))
+                .map(|date| date.strftime("%A, %B %d").to_string())
+                .unwrap_or_else(|_| format!("Day {}", day_index + 1))
         }
     }
 
     fn build_day_box(&self, day_index: usize, events: &[Event]) -> gtk::Box {
         let day_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let label_text = Self::day_label_text(day_index);
+        let label_text = self.day_label_text(day_index);
 
         let day_label = gtk::Label::new(Some(&label_text));
         day_label.set_xalign(0.0);
@@ -78,6 +85,7 @@ impl WindowManager {
             self.start_hour,
             self.end_hour,
             day_index == 0,
+            &self.local_tz,
         );
         timeline.container.set_hexpand(true);
         timeline.container.set_vexpand(true);

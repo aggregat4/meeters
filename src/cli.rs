@@ -1,5 +1,5 @@
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-use chrono_tz::Tz;
+use crate::calendar_timezone::rfc3339;
+use jiff::{civil::Date, Timestamp, ZonedDateTime};
 use serde_json::{json, Value};
 
 use crate::config::{CalendarSourceConfig, Config};
@@ -13,7 +13,7 @@ pub const HELP: &str = "Usage: meeters [--calendar-until YYYY-MM-DD]\n\nWith no 
 pub enum Mode {
     Gui,
     Help,
-    Calendar(NaiveDate),
+    Calendar(Date),
 }
 
 pub fn parse_args(args: &[String]) -> Result<Mode, String> {
@@ -29,9 +29,9 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
             {
                 return Err("Expected a date in YYYY-MM-DD format".into());
             }
-            let parsed = NaiveDate::parse_from_str(date, "%Y-%m-%d")
+            let parsed = Date::strptime("%Y-%m-%d", date)
                 .map_err(|_| "Expected a valid date in YYYY-MM-DD format".to_string())?;
-            if parsed.format("%Y-%m-%d").to_string() != *date {
+            if parsed.strftime("%Y-%m-%d").to_string() != *date {
                 return Err("Expected a date in YYYY-MM-DD format".into());
             }
             Ok(Mode::Calendar(parsed))
@@ -40,45 +40,46 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
     }
 }
 
-fn range_end(date: NaiveDate, now: DateTime<Tz>) -> Result<DateTime<Tz>, String> {
-    if date < now.date_naive() {
+fn range_end(date: Date, now: &ZonedDateTime) -> Result<ZonedDateTime, String> {
+    if date < now.date() {
         return Err("Requested date must be today or later in the configured timezone".into());
     }
-    let midnight = date
-        .succ_opt()
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .ok_or("Requested date is out of range")?;
-    now.timezone().from_local_datetime(&midnight).single()
-        .ok_or_else(|| "Midnight after the requested date is ambiguous or nonexistent in the configured timezone".into())
+    let next_day = date
+        .tomorrow()
+        .map_err(|_| "Requested date is out of range")?;
+    now.time_zone()
+        .to_ambiguous_zoned_datetime(next_day.at(0, 0, 0, 0))
+        .unambiguous()
+        .map_err(|_| "Midnight after the requested date is ambiguous or nonexistent in the configured timezone".into())
 }
 
-fn calendar_json(events: Vec<Event>, start: DateTime<Tz>, end: DateTime<Tz>) -> Value {
+fn calendar_json(events: Vec<Event>, start: &ZonedDateTime, end: &ZonedDateTime) -> Value {
     let mut events = events
         .into_iter()
-        .filter(|e| e.start_timestamp < end && e.end_timestamp > start)
+        .filter(|e| &e.start_timestamp < end && &e.end_timestamp > start)
         .collect::<Vec<_>>();
-    events.sort_by_key(|e| e.start_timestamp);
+    events.sort_by_key(|e| e.start_timestamp.timestamp());
     json!({
-        "timezone": start.timezone().name(),
-        "start": start.to_rfc3339(),
-        "end_exclusive": end.to_rfc3339(),
+        "timezone": start.time_zone().iana_name(),
+        "start": rfc3339(start),
+        "end_exclusive": rfc3339(end),
         "events": events.iter().map(|e| json!({
             "summary": e.summary,
-            "start": e.start_timestamp.to_rfc3339(),
-            "end": e.end_timestamp.to_rfc3339(),
+            "start": rfc3339(&e.start_timestamp),
+            "end": rfc3339(&e.end_timestamp),
             "all_day": e.all_day,
             "location": e.location,
         })).collect::<Vec<_>>()
     })
 }
 
-pub fn run(date: NaiveDate) -> Result<String, String> {
+pub fn run(date: Date) -> Result<String, String> {
     // Do not echo configuration values, server responses or authentication data.
     let config = Config::load().map_err(|_| {
         "Could not load configuration; check meeters_config.env and MEETERS_* settings"
     })?;
-    let start = Utc::now().with_timezone(&config.local_tz);
-    let end = range_end(date, start)?;
+    let start = Timestamp::now().to_zoned_datetime(config.local_tz.clone());
+    let end = range_end(date, &start)?;
     let CalendarSourceConfig::Ews { url, user } = config.calendar_source else {
         return Err("--calendar-until requires MEETERS_CALENDAR_SOURCE=ews".into());
     };
@@ -94,12 +95,12 @@ pub fn run(date: NaiveDate) -> Result<String, String> {
     };
     let events = ews::fetch_event_summaries(
         &ews::http_agent(std::time::Duration::from_secs(20)),
-        &EwsConfig { url, user }, &password, &config.local_tz, start, end,
+        &EwsConfig { url, user }, &password, &config.local_tz, &start, &end,
     ).map_err(|error| match error {
         EwsError::AuthFailed => "EWS authentication failed; check the saved password in the tray application",
         EwsError::Other(_) => "Could not read the complete EWS calendar; check connection/settings or try a shorter date range",
     })?;
-    serde_json::to_string(&calendar_json(events, start, end))
+    serde_json::to_string(&calendar_json(events, &start, &end))
         .map_err(|_| "Could not serialize calendar JSON".into())
 }
 
@@ -108,9 +109,10 @@ mod tests {
     use super::*;
     use crate::domain::EventMetadata;
 
-    fn dt(month: u32, day: u32, hour: u32) -> DateTime<Tz> {
-        chrono_tz::Europe::Berlin
-            .with_ymd_and_hms(2026, month, day, hour, 0, 0)
+    fn dt(month: i8, day: i8, hour: i8) -> ZonedDateTime {
+        jiff::tz::TimeZone::get("Europe/Berlin")
+            .unwrap()
+            .to_zoned_datetime(jiff::civil::date(2026, month, day).at(hour, 0, 0, 0))
             .unwrap()
     }
 
@@ -120,7 +122,7 @@ mod tests {
         assert_eq!(parse_args(&["--help".into()]).unwrap(), Mode::Help);
         assert_eq!(
             parse_args(&["--calendar-until".into(), "2026-10-25".into()]).unwrap(),
-            Mode::Calendar(dt(10, 25, 0).date_naive())
+            Mode::Calendar(dt(10, 25, 0).date())
         );
         for args in [
             vec!["--calendar-until"],
@@ -140,12 +142,12 @@ mod tests {
     fn inclusive_date_handles_dst_and_past_dates() {
         for (month, day, hours) in [(3, 29, 23), (10, 25, 25)] {
             let start = dt(month, day, 0);
-            let end = range_end(start.date_naive(), start).unwrap();
-            assert_eq!((end - start).num_hours(), hours);
+            let end = range_end(start.date(), &start).unwrap();
+            assert_eq!(end.duration_since(&start).as_hours(), hours);
             assert_eq!(end, dt(month, day + 1, 0));
         }
-        assert!(range_end(dt(9, 29, 0).date_naive(), dt(9, 30, 0)).is_err());
-        assert!(range_end(NaiveDate::MAX, dt(9, 30, 0)).is_err());
+        assert!(range_end(dt(9, 29, 0).date(), &dt(9, 30, 0)).is_err());
+        assert!(range_end(Date::MAX, &dt(9, 30, 0)).is_err());
     }
 
     #[test]
@@ -166,11 +168,11 @@ mod tests {
             vec![
                 event("later", dt(9, 30, 15), dt(9, 30, 16)),
                 event("ongoing ä", dt(9, 30, 9), dt(9, 30, 11)),
-                event("ended", dt(9, 30, 9), start),
-                event("tomorrow", end, dt(10, 1, 1)),
+                event("ended", dt(9, 30, 9), start.clone()),
+                event("tomorrow", end.clone(), dt(10, 1, 1)),
             ],
-            start,
-            end,
+            &start,
+            &end,
         );
         let text = serde_json::to_string(&data).unwrap();
         assert!(!text.contains("private body"));
@@ -179,6 +181,6 @@ mod tests {
         assert_eq!(parsed["events"][0]["summary"], "ongoing ä");
         assert_eq!(parsed["events"][0]["location"], "Room\n\"A\"");
         assert_eq!(parsed["end_exclusive"], "2026-10-01T00:00:00+02:00");
-        assert_eq!(calendar_json(vec![], start, end)["events"], json!([]));
+        assert_eq!(calendar_json(vec![], &start, &end)["events"], json!([]));
     }
 }

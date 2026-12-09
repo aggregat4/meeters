@@ -1,5 +1,4 @@
-use chrono::prelude::*;
-use chrono_tz::Tz;
+use jiff::ZonedDateTime;
 use std::collections::VecDeque;
 use std::fmt;
 
@@ -97,13 +96,13 @@ pub struct Event {
     pub meeturl: Option<String>,
     pub metadata: EventMetadata,
     pub all_day: bool,
-    pub start_timestamp: DateTime<Tz>,
-    pub end_timestamp: DateTime<Tz>,
+    pub start_timestamp: ZonedDateTime,
+    pub end_timestamp: ZonedDateTime,
 }
 
 #[derive(Debug, Clone)]
 pub struct RefreshLogEntry {
-    pub timestamp: DateTime<Local>,
+    pub timestamp: ZonedDateTime,
     pub successful: bool,
     pub message: String,
 }
@@ -111,8 +110,8 @@ pub struct RefreshLogEntry {
 #[derive(Debug, Clone)]
 pub struct RefreshState {
     pub source_label: String,
-    pub last_attempt_at: Option<DateTime<Local>>,
-    pub last_success_at: Option<DateTime<Local>>,
+    pub last_attempt_at: Option<ZonedDateTime>,
+    pub last_success_at: Option<ZonedDateTime>,
     pub last_error: Option<String>,
     pub last_update_successful: Option<bool>,
     pub log_entries: VecDeque<RefreshLogEntry>,
@@ -133,9 +132,9 @@ impl RefreshState {
     }
 
     pub fn record_success(&mut self, event_count: usize) {
-        let timestamp = Local::now();
-        self.last_attempt_at = Some(timestamp);
-        self.last_success_at = Some(timestamp);
+        let timestamp = ZonedDateTime::now();
+        self.last_attempt_at = Some(timestamp.clone());
+        self.last_success_at = Some(timestamp.clone());
         self.last_error = None;
         self.last_update_successful = Some(true);
         self.push_log_entry(RefreshLogEntry {
@@ -149,9 +148,9 @@ impl RefreshState {
     }
 
     pub fn record_failure(&mut self, error: impl Into<String>) {
-        let timestamp = Local::now();
+        let timestamp = ZonedDateTime::now();
         let error = error.into();
-        self.last_attempt_at = Some(timestamp);
+        self.last_attempt_at = Some(timestamp.clone());
         self.last_error = Some(error.clone());
         self.last_update_successful = Some(false);
         self.push_log_entry(RefreshLogEntry {
