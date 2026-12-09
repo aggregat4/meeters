@@ -148,7 +148,7 @@ fn find_icon_directory() -> Option<PathBuf> {
             directories.push(parent.to_path_buf());
         }
     }
-    directories.push(get_config_directory());
+    directories.extend(get_config_directory());
     directories
         .into_iter()
         .find(|dir| dir.join("meeters-appindicator.png").is_file())

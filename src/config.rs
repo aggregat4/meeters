@@ -66,18 +66,33 @@ impl fmt::Display for ConfigError {
 
 impl Error for ConfigError {}
 
-pub fn get_config_directory() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
+pub fn get_config_directory() -> Option<PathBuf> {
+    resolve_config_directory(
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        std::env::home_dir,
+    )
+}
+
+fn resolve_config_directory(
+    xdg_config_home: Option<PathBuf>,
+    home_dir: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    xdg_config_home
         .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| glib::home_dir().join(".config"))
-        .join("meeters")
+        .or_else(|| {
+            home_dir()
+                .filter(|path| path.is_absolute())
+                .map(|path| path.join(".config"))
+        })
+        .map(|path| path.join("meeters"))
 }
 
 impl Config {
     pub fn load() -> Result<Self, ConfigError> {
-        let config_file = get_config_directory().join("meeters_config.env");
-        if config_file.exists() {
+        if let Some(config_file) = get_config_directory()
+            .map(|dir| dir.join("meeters_config.env"))
+            .filter(|file| file.exists())
+        {
             dotenvy::from_path(&config_file).map_err(|e| {
                 ConfigError::new(format!(
                     "Can not load configuration file {}: {}",
@@ -307,6 +322,30 @@ mod tests {
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
         Config::from_lookup(|name| values.get(name).cloned())
+    }
+
+    #[test]
+    fn config_directory_uses_only_absolute_bases() {
+        assert_eq!(
+            resolve_config_directory(Some(PathBuf::from("/xdg")), || None),
+            Some(PathBuf::from("/xdg/meeters"))
+        );
+
+        for xdg_dir in [None, Some(""), Some("relative-xdg")] {
+            assert_eq!(
+                resolve_config_directory(xdg_dir.map(PathBuf::from), || {
+                    Some(PathBuf::from("/home/example"))
+                }),
+                Some(PathBuf::from("/home/example/.config/meeters"))
+            );
+        }
+
+        for home_dir in [None, Some(""), Some("relative-home")] {
+            assert_eq!(
+                resolve_config_directory(None, || home_dir.map(PathBuf::from)),
+                None
+            );
+        }
     }
 
     #[test]
