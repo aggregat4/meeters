@@ -84,7 +84,7 @@ The following properties are supported:
 | MEETERS_ICAL_USER_AGENT | no | Firefox 154 for Linux | The HTTP `User-Agent` sent when retrieving an ICS calendar. Defaults to `Mozilla/5.0 (X11; Linux x86_64; rv:154.0) Gecko/20100101 Firefox/154.0`. Some (all?) versions of Exchange no longer accept requests with non-browser User-Agent headers. |
 | MEETERS_EWS_URL | yes for `ews` | - | The direct Exchange Web Services endpoint, typically ending in `/EWS/Exchange.asmx`. |
 | MEETERS_EWS_USER | yes for `ews` | - | The Exchange user in email form, for example `user@example.com`. |
-| MEETERS_LOCAL_TIMEZONE | no | Europe/Berlin | The local timezone where all times will be converted to. Make sure you set this to a valid IANA timezone identifier if you are not in the default timezone |
+| MEETERS_LOCAL_TIMEZONE | no | Europe/Berlin | IANA timezone used to display events and interpret floating iCalendar times. |
 | MEETERS_EVENT_NOTIFICATION | no | true | Whether or not an upcoming event should be announced with a sticky notification ("true" or "false") | 
 | MEETERS_POLLING_INTERVAL_MS | no | 120000 | The time in milliseconds between two fetches of the ical calendar. |
 | MEETERS_EVENT_WARNING_TIME_SECONDS | no | 60 | The time in seconds before the next meeting to show the notification. |
@@ -94,6 +94,22 @@ The following properties are supported:
 | MEETERS_USE_ZOOMMTG | no | false | If set to true, Zoom meeting URLs will be opened with `zoommtg://` instead of `https://`. |
 | MEETERS_LOG | no | warn | Controls stderr log verbosity. Supported values: `off`, `error`, `warn`, `info`, `debug`/`verbose`, and `trace`. |
 
+
+# iCalendar support
+
+Meeters reads timed and all-day events from the configured ICS feed.
+
+- `RRULE` expands recurring events. `RDATE` adds timed or all-day occurrences
+  with or without a recurrence rule. `RDATE;VALUE=PERIOD` can set an end time
+  or duration for an individual timed occurrence.
+- `EXDATE` removes occurrences, including dates added by `RDATE`.
+  `RECURRENCE-ID` applies an override to a specific occurrence.
+- Meeters recognizes IANA and common Exchange timezone names and honors embedded
+  `VTIMEZONE` definitions. Floating times use `MEETERS_LOCAL_TIMEZONE`, so a
+  floating weekly event at 09:00 keeps that local start time through daylight
+  saving changes. All-day events retain their calendar dates.
+
+For EWS calendars, Exchange expands recurring events through CalendarView.
 
 # Calendar JSON command
 
