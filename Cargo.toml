@@ -13,27 +13,27 @@ include = ["assets/*"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-base64 = "0.23"
-chrono = "0.4.45"
-chrono-tz = "0.10.4"
-dbus = "0.9"
-dbus-crossroads = "0.5"
-directories = "6.0"
-dotenvy = "0.15"
-either = "1.8"
-glib = "0.22.9"
+base64 = "=0.23.1"
+chrono = "=0.4.45"
+chrono-tz = "=0.10.4"
+dbus = "=0.9.12"
+dbus-crossroads = "=0.5.3"
+directories = "=6.0.0"
+dotenvy = "=0.15.7"
+either = "=1.19.0"
+glib = "=0.22.11"
 # Keep newer GTK API features disabled: release binaries must support Ubuntu 22.04.
-gtk = { package = "gtk4", version = "0.11.4" }
-ical = "0.11"
-ksni = { version = "0.3.6", default-features = false, features = ["async-io", "blocking"] }
-log = "0.4"
-multimap = "0.10"
-notify-rust = { version = "4.5", default-features = false, features = ["dbus"] }
-regex = "1.6"
-roxmltree = "0.20"
+gtk = { package = "gtk4", version = "=0.11.5" }
+ical = "=0.11.0"
+ksni = { version = "=0.3.8", default-features = false, features = ["async-io", "blocking"] }
+log = "=0.4.35"
+multimap = "=0.10.1"
+notify-rust = { version = "=4.19.0", default-features = false, features = ["dbus"] }
+regex = "=1.13.2"
+roxmltree = "=0.20.0"
 rrule = "=0.14.0"
-ureq = "3.4.1"
-async-channel = "2.1"
-html2text = "0.15"
-keyring = { version = "3.6", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
-serde_json = "1.0"
+ureq = "=3.6.0"
+async-channel = "=2.5.0"
+html2text = "=0.15.5"
+keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+serde_json = "=1.0.157"
