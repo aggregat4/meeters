@@ -314,8 +314,13 @@ fn explicit_gap_and_fold_values_use_the_same_policy_as_recurrences() {
         ("20240331T023000", "2024-03-31T01:30:00Z"),
         ("20241027T023000", "2024-10-27T00:30:00Z"),
     ] {
-        let actual =
-            parse_ical_datetime(local, &Left(chrono_tz::Europe::Berlin), &UTC, "DTSTART").unwrap();
+        let actual = parse_ical_datetime(
+            local,
+            &CalendarTimeZone::Iana(chrono_tz::Europe::Berlin),
+            &UTC,
+            "DTSTART",
+        )
+        .unwrap();
         assert_eq!(
             actual.timestamp(),
             DateTime::parse_from_rfc3339(expected).unwrap().timestamp()
@@ -324,7 +329,7 @@ fn explicit_gap_and_fold_values_use_the_same_policy_as_recurrences() {
     // Lord Howe jumps only 30 minutes; do not assume all gaps last an hour.
     let actual = parse_ical_datetime(
         "20241006T021500",
-        &Left(chrono_tz::Australia::Lord_Howe),
+        &CalendarTimeZone::Iana(chrono_tz::Australia::Lord_Howe),
         &UTC,
         "DTSTART",
     )

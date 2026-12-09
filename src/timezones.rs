@@ -9,9 +9,6 @@ use crate::ical_util::unescape_string;
 use crate::recurrence::Engine;
 use chrono::prelude::*;
 use chrono_tz::Tz;
-use either::Either;
-use either::Left;
-use either::Right;
 use ical::parser::ical::component::IcalCalendar;
 use ical::parser::ical::component::IcalTimeZone;
 use ical::parser::ical::component::IcalTimeZoneTransition;
@@ -42,17 +39,20 @@ fn parse_explicit_tzid(tzid: &str) -> Result<Tz, String> {
     }
 }
 
-/// Parses a TZID string as it may occur in an ical event and returns a chrono-tz timezone.
-/// This supports the following formats:
-/// * If you provide a custom timezone map then that is checked first
-/// * If no custom timezones are provided, it will defer to standardized timezone definitions
+pub enum CalendarTimeZone<'a> {
+    Iana(Tz),
+    Custom(&'a CustomTz),
+}
+
+/// Resolves a TZID from an iCalendar event. Embedded definitions take precedence
+/// over standard timezones.
 pub fn parse_tzid<'a>(
     tzid: &str,
     custom_timezones: &'a HashMap<String, CustomTz>,
-) -> Result<Either<Tz, &'a CustomTz>, String> {
+) -> Result<CalendarTimeZone<'a>, String> {
     match custom_timezones.get(tzid) {
-        Some(tz) => Ok(Right(tz)),
-        None => Ok(Left(parse_standard_tz(tzid)?)),
+        Some(tz) => Ok(CalendarTimeZone::Custom(tz)),
+        None => Ok(CalendarTimeZone::Iana(parse_standard_tz(tzid)?)),
     }
 }
 

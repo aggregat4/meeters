@@ -1,12 +1,11 @@
 use crate::custom_timezone::CustomTz;
 use crate::ical_util::unescape_string;
 use crate::recurrence::Engine;
-use crate::timezones::parse_tzid;
+use crate::timezones::{parse_tzid, CalendarTimeZone};
 use chrono::prelude::*;
 use chrono::Duration;
 use chrono::LocalResult;
 use chrono_tz::{Tz, UTC};
-use either::{Either, Left};
 use ical::parser::ical::component::{IcalCalendar, IcalEvent};
 use ical::property::Property;
 use regex::Regex;
@@ -110,19 +109,19 @@ fn local_ymd_hms(
 /// See <https://tools.ietf.org/html/rfc5545#section-3.3.5>
 fn parse_ical_datetime<T: TimeZone>(
     datetime: &str,
-    tz: &Either<Tz, &CustomTz>,
+    tz: &CalendarTimeZone<'_>,
     target_tz: &T,
     context: &str,
 ) -> Result<DateTime<T>, CalendarError> {
     match NaiveDateTime::parse_from_str(datetime, "%Y%m%dT%H%M%S") {
         Ok(d) => match tz {
-            Either::Left(source_tz) => resolve_calendar_datetime(
+            CalendarTimeZone::Iana(source_tz) => resolve_calendar_datetime(
                 source_tz,
                 &d,
                 &format!("{} datetime {}", context, datetime),
             )
             .map(|datetime| datetime.with_timezone(target_tz)),
-            Either::Right(source_tz) => resolve_calendar_datetime(
+            CalendarTimeZone::Custom(source_tz) => resolve_calendar_datetime(
                 *source_tz,
                 &d,
                 &format!("{} datetime {}", context, datetime),
@@ -167,9 +166,19 @@ fn extract_ical_datetime(
             let utc_datetime = date_time_str
                 .strip_suffix('Z')
                 .ok_or_else(|| calendar_error("UTC datetime marker could not be stripped"))?;
-            parse_ical_datetime(utc_datetime, &Left(UTC), local_tz, &prop.name)
+            parse_ical_datetime(
+                utc_datetime,
+                &CalendarTimeZone::Iana(UTC),
+                local_tz,
+                &prop.name,
+            )
         } else {
-            parse_ical_datetime(date_time_str, &Left(*local_tz), local_tz, &prop.name)
+            parse_ical_datetime(
+                date_time_str,
+                &CalendarTimeZone::Iana(*local_tz),
+                local_tz,
+                &prop.name,
+            )
         }
     }
 }
@@ -522,17 +531,17 @@ fn expand_occurrences(
                         calendar_error("RRULE UNTIL value ended with Z but could not be stripped")
                     })?;
                     let until_originaltz_str = match &original_tz {
-                        Either::Left(original_tz) => parse_ical_datetime(
+                        CalendarTimeZone::Iana(original_tz) => parse_ical_datetime(
                             until_value,
-                            &Left(UTC),
+                            &CalendarTimeZone::Iana(UTC),
                             original_tz,
                             "RRULE UNTIL",
                         )?
                         .format("%Y%m%dT%H%M%S")
                         .to_string(),
-                        Either::Right(original_tz) => parse_ical_datetime(
+                        CalendarTimeZone::Custom(original_tz) => parse_ical_datetime(
                             until_value,
-                            &Left(UTC),
+                            &CalendarTimeZone::Iana(UTC),
                             *original_tz,
                             "RRULE UNTIL",
                         )?
@@ -572,13 +581,13 @@ fn expand_occurrences(
                         )?;
                     let original_datetime = &NaiveDateTime::new(original_date, original_time);
                     match &original_tz {
-                        Either::Left(original_tz) => resolve_calendar_datetime(
+                        CalendarTimeZone::Iana(original_tz) => resolve_calendar_datetime(
                             original_tz,
                             original_datetime,
                             "RRULE occurrence",
                         )
                         .map(|datetime| datetime.with_timezone(local_tz)),
-                        Either::Right(original_tz) => resolve_calendar_datetime(
+                        CalendarTimeZone::Custom(original_tz) => resolve_calendar_datetime(
                             *original_tz,
                             original_datetime,
                             "RRULE occurrence",

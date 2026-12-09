@@ -20,7 +20,6 @@ dbus = "=0.9.12"
 dbus-crossroads = "=0.5.3"
 directories = "=6.0.0"
 dotenvy = "=0.15.7"
-either = "=1.19.0"
 glib = "=0.22.11"
 # Keep newer GTK API features disabled: release binaries must support Ubuntu 22.04.
 gtk = { package = "gtk4", version = "=0.11.5" }
