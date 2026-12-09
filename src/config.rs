@@ -3,7 +3,6 @@ use std::fmt;
 use std::path::PathBuf;
 
 use chrono_tz::Tz;
-use directories::ProjectDirs;
 
 /// Time between two ical calendar download in milliseconds
 const DEFAULT_POLLING_INTERVAL_MS: u128 = 2 * 60 * 1000;
@@ -68,10 +67,11 @@ impl fmt::Display for ConfigError {
 impl Error for ConfigError {}
 
 pub fn get_config_directory() -> PathBuf {
-    ProjectDirs::from("net", "aggregat4", "meeters")
-        .expect("Project directory must be available")
-        .config_dir()
-        .to_path_buf()
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| glib::home_dir().join(".config"))
+        .join("meeters")
 }
 
 impl Config {
