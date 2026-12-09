@@ -8,11 +8,10 @@ use ical::property::Property;
 use jiff::{
     civil::{Date, DateTime},
     tz::TimeZone,
-    Timestamp, ZonedDateTime,
+    Span, Timestamp, ZonedDateTime,
 };
 use regex::Regex;
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use crate::domain::*;
@@ -58,7 +57,6 @@ fn local_midnight(
 fn parse_ical_datetime(
     datetime: &str,
     tz: &TimeZone,
-    target_tz: &TimeZone,
     context: &str,
 ) -> Result<ZonedDateTime, CalendarError> {
     let local = DateTime::strptime("%Y%m%dT%H%M%S", datetime).map_err(|_| {
@@ -67,7 +65,7 @@ fn parse_ical_datetime(
         ))
     })?;
     resolve_wall_time(tz, local, &format!("{context} datetime {datetime}"))
-        .map(|instant| instant.to_zoned_datetime(target_tz.clone()))
+        .map(|instant| instant.to_zoned_datetime(tz.clone()))
 }
 
 /// If a property is a timestamp it can have 3 forms:
@@ -76,7 +74,7 @@ fn parse_ical_datetime(
 /// - a timestamp in zulu time (UTC) (e.g. 20201102T235401Z)
 ///
 /// See <https://tools.ietf.org/html/rfc5545#section-3.3.5>
-fn extract_ical_datetime(
+fn extract_ical_source_datetime(
     prop: &Property,
     calendar_timezones: &CalendarTimeZones,
     local_tz: &TimeZone,
@@ -87,25 +85,26 @@ fn extract_ical_datetime(
         // We are assuming there is only one value in the TZID param
         let tzid = unescape_string(tzid_value);
         match parse_tzid(&tzid, calendar_timezones) {
-            Ok(timezone) => parse_ical_datetime(date_time_str, &timezone, local_tz, &prop.name),
+            Ok(timezone) => parse_ical_datetime(date_time_str, &timezone, &prop.name),
             Err(e) => Err(calendar_error(format!(
                 "error parsing TZID '{}' on {} property: {}",
                 tzid, prop.name, e.msg
             ))),
         }
+    } else if let Some(utc_datetime) = date_time_str.strip_suffix('Z') {
+        parse_ical_datetime(utc_datetime, &TimeZone::UTC, &prop.name)
     } else {
-        // It is either
-        //  - a datetime with no timezone: 20201102T235401
-        //  - a datetime with in UTC:      20201102T235401Z
-        if date_time_str.ends_with('Z') {
-            let utc_datetime = date_time_str
-                .strip_suffix('Z')
-                .ok_or_else(|| calendar_error("UTC datetime marker could not be stripped"))?;
-            parse_ical_datetime(utc_datetime, &TimeZone::UTC, local_tz, &prop.name)
-        } else {
-            parse_ical_datetime(date_time_str, local_tz, local_tz, &prop.name)
-        }
+        parse_ical_datetime(date_time_str, local_tz, &prop.name)
     }
+}
+
+fn extract_ical_datetime(
+    prop: &Property,
+    calendar_timezones: &CalendarTimeZones,
+    local_tz: &TimeZone,
+) -> Result<ZonedDateTime, CalendarError> {
+    extract_ical_source_datetime(prop, calendar_timezones, local_tz)
+        .map(|datetime| datetime.with_time_zone(local_tz.clone()))
 }
 
 /// Parses an ical date of the form YYYYMMDD with no timezone information into a datetime
@@ -135,41 +134,26 @@ fn extract_start_end_time(
     let start_property = find_property(&ical_event.properties, "DTSTART")
         .ok_or_else(|| calendar_error("missing DTSTART property for event"))?;
     let end_property = find_property(&ical_event.properties, "DTEND");
-    // The start property can be a "date":
-    //    in this case it has a param called VALUE with the value DATE
-    // The start property can also be a "date-time":
-    //    in this case it is a YYYYMMDDTHHMMSS string with optionally Z at the end for zulu time
-    //    in the date-time case there is an (optional?) TZID param that specific the timezone as a string
-    if let Some(value_param) = first_param_value(start_property, "VALUE") {
-        // the first real value of the VALUE param should be "DATE"
-        if value_param != "DATE" {
-            return Err(CalendarError {
-                msg: format!(
-                    "Encountered DTSTART with a VALUE parameter that has a value different from 'DATE': {}",
-                    value_param
-                ),
-            });
-        }
-        // start property is a "DATE", which indicates a whole day or multi day event
-        // see https://tools.ietf.org/html/rfc5545#section-3.6.1 and specifically the discussion on DTSTART
-        let start_time = extract_ical_date(start_property, local_tz)?;
-        match end_property {
-            Some(p) => extract_ical_date(p, local_tz).map(|end_time| (start_time, end_time, true)),
-            None => Ok((start_time.clone(), start_time, true)),
-        }
-    } else {
-        // not a whole day event, so real times, there should be an end time
-        match end_property {
-            Some(p) => {
-                let start_time =
-                    extract_ical_datetime(start_property, calendar_timezones, local_tz)?;
-                let end_time = extract_ical_datetime(p, calendar_timezones, local_tz)?;
-                Ok((start_time, end_time, false))
+    match first_param_value(start_property, "VALUE") {
+        Some("DATE") => {
+            let start_time = extract_ical_date(start_property, local_tz)?;
+            match end_property {
+                Some(p) => {
+                    extract_ical_date(p, local_tz).map(|end_time| (start_time, end_time, true))
+                }
+                None => Ok((start_time.clone(), start_time, true)),
             }
-            None => Err(CalendarError {
-                msg: "missing end time for an event".to_string(),
-            }),
         }
+        None | Some("DATE-TIME") => {
+            let end_property =
+                end_property.ok_or_else(|| calendar_error("missing end time for an event"))?;
+            let start_time = extract_ical_datetime(start_property, calendar_timezones, local_tz)?;
+            let end_time = extract_ical_datetime(end_property, calendar_timezones, local_tz)?;
+            Ok((start_time, end_time, false))
+        }
+        Some(value) => Err(calendar_error(format!(
+            "invalid DTSTART VALUE parameter {value:?}"
+        ))),
     }
 }
 
@@ -260,7 +244,71 @@ fn all_day_reference_date(prop: &Property) -> Result<Date, CalendarError> {
         .map_err(|e| calendar_error(format!("invalid all-day {}: {e}", prop.name)))
 }
 
-/// Expand RRULE, DTSTART and EXDATE within the evaluation year +/- one year.
+/// The ordered starts and any end times explicitly set by an RDATE period.
+type Occurrences = BTreeMap<ZonedDateTime, Option<ZonedDateTime>>;
+
+fn rdate_occurrence(
+    prop: &Property,
+    value: &str,
+    all_day: bool,
+    calendar_timezones: &CalendarTimeZones,
+    local_tz: &TimeZone,
+) -> Result<(ZonedDateTime, Option<ZonedDateTime>), CalendarError> {
+    let mut single = prop.clone();
+    single.value = Some(value.into());
+    match (first_param_value(prop, "VALUE"), all_day) {
+        (Some("DATE"), true) => extract_ical_date(&single, local_tz).map(|start| (start, None)),
+        (None | Some("DATE-TIME"), false) => {
+            extract_ical_datetime(&single, calendar_timezones, local_tz).map(|start| (start, None))
+        }
+        (Some("PERIOD"), false) => {
+            let (start, end) = value.split_once('/').ok_or_else(|| {
+                calendar_error("RDATE period requires a start and an end or duration")
+            })?;
+            single.value = Some(start.into());
+            let start = extract_ical_source_datetime(&single, calendar_timezones, local_tz)?;
+            let end = if end.starts_with(['P', 'p', '+', '-']) {
+                let duration: Span = end.parse().map_err(|error| {
+                    calendar_error(format!("invalid RDATE period duration: {error}"))
+                })?;
+                if !duration.is_positive()
+                    || duration.get_years() != 0
+                    || duration.get_months() != 0
+                {
+                    return Err(calendar_error(
+                        "RDATE period requires a positive duration in weeks, days, or time units",
+                    ));
+                }
+                // Calendar days in a duration follow the occurrence's source timezone.
+                start.checked_add(duration).map_err(|error| {
+                    calendar_error(format!("RDATE period end out of range: {error}"))
+                })?
+            } else {
+                single.value = Some(end.into());
+                extract_ical_source_datetime(&single, calendar_timezones, local_tz)?
+            };
+            if end <= start {
+                return Err(calendar_error("RDATE period end must be after its start"));
+            }
+            Ok((
+                start.with_time_zone(local_tz.clone()),
+                Some(end.with_time_zone(local_tz.clone())),
+            ))
+        }
+        _ => Err(calendar_error(
+            "RDATE value type must match the event's start",
+        )),
+    }
+}
+
+fn recurrence_year_in_window(value: &str, current_year: i16) -> bool {
+    value
+        .get(..4)
+        .and_then(|year| year.parse::<i16>().ok())
+        .is_some_and(|year| (current_year - 1..=current_year + 1).contains(&year))
+}
+
+/// Expand DTSTART, RRULE, RDATE and EXDATE within the evaluation year +/- one year.
 /// DATE values retain their calendar date in the display timezone; UTC values
 /// represent instants. Floating recurring datetimes use the display timezone.
 /// For TZID values, expand wall-clock fields with TZID stripped and UNTIL
@@ -268,12 +316,42 @@ fn all_day_reference_date(prop: &Property) -> Result<Date, CalendarError> {
 /// original timezone. This preserves meeting wall times across DST changes.
 fn parse_occurrences(
     properties: &[Property],
+    parsed_event: &Event,
     custom_timezones: &CalendarTimeZones,
     local_tz: &TimeZone,
     current_year: i16,
-) -> Result<Vec<ZonedDateTime>, CalendarError> {
-    let mut occurrences = expand_occurrences(properties, custom_timezones, local_tz, current_year)?;
-    let all_day = find_property(properties, "DTSTART").is_some_and(is_ical_date);
+) -> Result<Option<Occurrences>, CalendarError> {
+    let has_rule = find_property(properties, "RRULE").is_some();
+    let mut dates = properties
+        .iter()
+        .filter(|prop| prop.name == "RDATE")
+        .peekable();
+    let has_dates = dates.peek().is_some();
+    let mut occurrences: Occurrences =
+        expand_occurrences(properties, custom_timezones, local_tz, current_year)?
+            .into_iter()
+            .map(|datetime| (datetime, None))
+            .collect();
+    if !has_rule && has_dates {
+        let start = find_property(properties, "DTSTART")
+            .ok_or_else(|| calendar_error("missing DTSTART for recurring event"))?;
+        if recurrence_year_in_window(property_value(start, "DTSTART")?, current_year) {
+            occurrences.insert(parsed_event.start_timestamp.clone(), None);
+        }
+    }
+    let all_day = parsed_event.all_day;
+    for prop in dates {
+        for value in property_value(prop, "RDATE")?.split(',') {
+            let (start, end) = rdate_occurrence(prop, value, all_day, custom_timezones, local_tz)?;
+            if recurrence_year_in_window(value, current_year) {
+                // An explicit period supplies the duration for an existing start.
+                let existing_end = occurrences.entry(start).or_default();
+                if existing_end.is_none() {
+                    *existing_end = end;
+                }
+            }
+        }
+    }
     let mut excluded_dates = HashSet::new();
     let mut exclusions = HashSet::new();
     for prop in properties.iter().filter(|p| p.name == "EXDATE") {
@@ -292,9 +370,10 @@ fn parse_occurrences(
             exclusions.insert(date.timestamp());
         }
     }
-    occurrences
-        .retain(|d| !exclusions.contains(&d.timestamp()) && !excluded_dates.contains(&d.date()));
-    Ok(occurrences)
+    occurrences.retain(|date, _| {
+        !exclusions.contains(&date.timestamp()) && !excluded_dates.contains(&date.date())
+    });
+    Ok((has_rule || has_dates).then_some(occurrences))
 }
 
 fn expand_occurrences(
@@ -462,14 +541,14 @@ fn parse_events(
 fn calculate_occurrences(
     ical_event: &IcalEvent,
     parsed_event: &Event,
-    occurrences: &[ZonedDateTime],
+    occurrences: Occurrences,
     modifying_events: &EventOverrides,
     calendar_timezones: &CalendarTimeZones,
     local_tz: &TimeZone,
 ) -> Result<Vec<Event>, CalendarError> {
     occurrences
-        .iter()
-        .map(|datetime| {
+        .into_iter()
+        .map(|(datetime, explicit_end)| {
             // We need to figure out whether the occurrence can be used as such or whether it was changed by a modifying event
             // We assume that each ical_event that is a recurring event has a UID, otherwise the unwrap will fail here.
             // Needs more error handling?
@@ -494,7 +573,7 @@ fn calculate_occurrences(
                     let matches = if parsed_event.all_day {
                         datetime.date() == all_day_reference_date(recurrence_id_property)?
                     } else {
-                        *datetime
+                        datetime
                             == extract_ical_datetime(
                                 recurrence_id_property,
                                 calendar_timezones,
@@ -507,7 +586,9 @@ fn calculate_occurrences(
                     }
                 }
             }
-            let end_time = if parsed_event.all_day {
+            let end_time = if let Some(end) = explicit_end {
+                end
+            } else if parsed_event.all_day {
                 let days = parsed_event.end_timestamp.date() - parsed_event.start_timestamp.date();
                 let end_date = datetime.date().checked_add(days).map_err(|error| {
                     calendar_error(format!("all-day occurrence end out of range: {error}"))
@@ -528,7 +609,7 @@ fn calculate_occurrences(
                 meeturl: parsed_event.meeturl.clone(),
                 metadata: parsed_event.metadata.clone(),
                 all_day: parsed_event.all_day,
-                start_timestamp: datetime.clone(),
+                start_timestamp: datetime,
                 end_timestamp: end_time,
             })
         })
@@ -572,30 +653,24 @@ fn extract_events_for_year(
             non_modifying_events
                 .into_iter()
                 .map(|(ical_event, parsed_event)| {
-                    match parse_occurrences(
+                    let Some(occurrences) = parse_occurrences(
                         &ical_event.properties,
+                        &parsed_event,
                         &calendar_timezones,
                         local_tz,
                         evaluation_year,
-                    ) {
-                        Ok(occurrences) => {
-                            if occurrences.is_empty()
-                                && find_property(&ical_event.properties, "RRULE").is_none()
-                            {
-                                Ok(vec![parsed_event])
-                            } else {
-                                calculate_occurrences(
-                                    &ical_event,
-                                    &parsed_event,
-                                    &occurrences,
-                                    &modifying_events,
-                                    &calendar_timezones,
-                                    local_tz,
-                                )
-                            }
-                        }
-                        Err(e) => Err(e),
-                    }
+                    )?
+                    else {
+                        return Ok(vec![parsed_event]);
+                    };
+                    calculate_occurrences(
+                        &ical_event,
+                        &parsed_event,
+                        occurrences,
+                        &modifying_events,
+                        &calendar_timezones,
+                        local_tz,
+                    )
                 })
                 // we now have replaced each event with a list of its occurrences
                 .collect::<Result<Vec<Vec<Event>>, CalendarError>>()

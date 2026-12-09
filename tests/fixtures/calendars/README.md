@@ -73,12 +73,14 @@ fields minus TZOFFSETFROM, independently of the viewer and host timezones.
 - Floating recurrences use the configured display timezone. A weekly meeting
   keeps its wall time across DST, including when a floating exception or
   override refers to one of its occurrences.
+- Event RDATE values add timed or all-day occurrences, with or without RRULE.
+  Duplicate starts merge, EXDATE removes added dates, and RECURRENCE-ID can
+  move them. A PERIOD can set an explicit end or duration for an occurrence.
 
 ## Further coverage
 
 The suite can be extended with anonymized real Exchange calendars and contracts for:
 
-- Event-level RDATE (distinct from observance RDATE).
 - End-to-end southern hemisphere recurrences and date-line changes.
 - Broader malformed-input coverage and bounded expansion of unending rules.
 

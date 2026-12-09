@@ -321,24 +321,19 @@ fn explicit_gap_and_fold_values_use_the_same_policy_as_recurrences() {
         ("20240331T023000", "2024-03-31T01:30:00Z"),
         ("20241027T023000", "2024-10-27T00:30:00Z"),
     ] {
-        let actual = parse_ical_datetime(
-            local,
-            &TimeZone::get("Europe/Berlin").unwrap(),
-            &TimeZone::UTC,
-            "DTSTART",
-        )
-        .unwrap();
+        let actual =
+            parse_ical_datetime(local, &TimeZone::get("Europe/Berlin").unwrap(), "DTSTART")
+                .unwrap();
         assert_eq!(actual.timestamp(), instant(expected));
     }
     // Lord Howe jumps only 30 minutes; do not assume all gaps last an hour.
     let actual = parse_ical_datetime(
         "20241006T021500",
         &TimeZone::get("Australia/Lord_Howe").unwrap(),
-        &TimeZone::UTC,
         "DTSTART",
     )
     .unwrap();
-    assert_eq!(rfc3339(&actual), "2024-10-05T15:45:00+00:00");
+    assert_eq!(actual.timestamp(), instant("2024-10-05T15:45:00Z"));
 }
 
 #[test]
@@ -564,6 +559,110 @@ fn floating_recurrence_uses_the_configured_zone_across_dst() {
             [9, 9, 11],
         );
     }
+}
+
+#[test]
+fn event_rdates_work_without_a_rule_and_share_exclusions_and_overrides() {
+    let calendar = include_str!("../tests/fixtures/calendars/event_rdates.ics");
+    check_calendar(
+        calendar,
+        &[
+            "2024-03-10T09:00:00Z",
+            "2024-03-17T09:00:00Z",
+            "2024-03-31T11:00:00Z",
+        ],
+        TimeZone::UTC,
+        false,
+    );
+}
+
+#[test]
+fn event_rdate_periods_set_instance_ends_and_merge_with_rules() {
+    let calendar = include_str!("../tests/fixtures/calendars/event_rdate_periods.ics");
+    let events = extract_events_for_year(calendar, &TimeZone::UTC, false, 2024).unwrap();
+    let times: Vec<_> = events
+        .iter()
+        .map(|event| {
+            (
+                event.start_timestamp.timestamp(),
+                event.end_timestamp.timestamp(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        times,
+        [
+            ("2024-03-24T08:00:00Z", "2024-03-24T09:00:00Z"),
+            ("2024-03-30T08:00:00Z", "2024-03-31T07:00:00Z"),
+            ("2024-03-31T07:00:00Z", "2024-03-31T08:30:00Z"),
+            ("2024-04-07T07:00:00Z", "2024-04-07T07:45:00Z"),
+            ("2024-04-14T07:00:00Z", "2024-04-14T08:00:00Z"),
+        ]
+        .map(|(start, end)| (instant(start), instant(end))),
+    );
+}
+
+#[test]
+fn event_rdate_periods_reject_invalid_ends_and_durations() {
+    let calendar = include_str!("../tests/fixtures/calendars/event_rdate_periods.ics");
+    for (end, message) in [
+        ("20240331T080000", "end must be after its start"),
+        ("-PT45M", "requires a positive duration"),
+        (
+            "P1M",
+            "requires a positive duration in weeks, days, or time units",
+        ),
+    ] {
+        let calendar = calendar.replace("20240331T103000", end);
+        let error = extract_events_for_year(&calendar, &TimeZone::UTC, false, 2024).unwrap_err();
+        assert!(error.msg.contains(message), "{}", error.msg);
+    }
+}
+
+#[test]
+fn event_all_day_rdates_preserve_civil_days_and_can_all_be_excluded() {
+    let calendar = include_str!("../tests/fixtures/calendars/event_rdates_all_day.ics");
+    let zone = TimeZone::get("Europe/Berlin").unwrap();
+    let events = extract_events_for_year(calendar, &zone, false, 2024).unwrap();
+    let days: Vec<_> = events
+        .iter()
+        .map(|event| {
+            assert!(event.all_day);
+            assert_eq!(event.start_timestamp.hour(), 0);
+            assert_eq!(event.end_timestamp.hour(), 0);
+            (
+                event.start_timestamp.date(),
+                event.end_timestamp.date(),
+                event
+                    .end_timestamp
+                    .duration_since(&event.start_timestamp)
+                    .as_hours(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        days,
+        [
+            (
+                jiff::civil::date(2024, 3, 24),
+                jiff::civil::date(2024, 3, 25),
+                24
+            ),
+            (
+                jiff::civil::date(2024, 3, 31),
+                jiff::civil::date(2024, 4, 1),
+                23
+            ),
+        ]
+    );
+
+    let excluded = calendar.replace(
+        "EXDATE;VALUE=DATE:20240401",
+        "EXDATE;VALUE=DATE:20240324,20240331,20240401",
+    );
+    assert!(extract_events_for_year(&excluded, &zone, false, 2024)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
