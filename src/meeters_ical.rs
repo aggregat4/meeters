@@ -18,7 +18,6 @@ use crate::domain::*;
 use crate::ical_util::{
     find_param, find_property, find_property_value, is_ical_date, properties_to_string,
 };
-use multimap::MultiMap;
 
 fn calendar_error(msg: impl Into<String>) -> CalendarError {
     CalendarError { msg: msg.into() }
@@ -597,6 +596,8 @@ fn expand_occurrences(
     }
 }
 
+type EventOverrides = HashMap<String, Vec<(IcalEvent, Event)>>;
+
 /// Partitions the events into those that are modifying (i.e. they modify event instances of
 /// recurring events) and non modifying events which are the base events we need to process without
 /// all the modifying events.
@@ -604,15 +605,9 @@ fn partition_modifying_events(
     events: &[(IcalEvent, Event)],
     calendar_timezones: &HashMap<String, CustomTz>,
     local_tz: &Tz,
-) -> Result<
-    (
-        MultiMap<String, (IcalEvent, Event)>,
-        Vec<(IcalEvent, Event)>,
-    ),
-    CalendarError,
-> {
+) -> Result<(EventOverrides, Vec<(IcalEvent, Event)>), CalendarError> {
     // Create a map of all modifying events so we can correct recurring occurrences later
-    let mut modifying_events: MultiMap<String, (IcalEvent, Event)> = MultiMap::new();
+    let mut modifying_events = EventOverrides::new();
     let mut non_modifying_events: Vec<(IcalEvent, Event)> = Vec::new();
     let mut non_modifying_event_uids = HashSet::new();
     // find_property_value(&ical_event.properties, "UID").unwrap();
@@ -631,7 +626,10 @@ fn partition_modifying_events(
                     event.summary
                 ))
             })?;
-            modifying_events.insert(uid, (ical_event.clone(), event.clone()));
+            modifying_events
+                .entry(uid)
+                .or_default()
+                .push((ical_event.clone(), event.clone()));
         } else {
             let uid = find_property_value(&ical_event.properties, "UID").ok_or_else(|| {
                 calendar_error(format!("missing UID for event '{}'", event.summary))
@@ -690,7 +688,7 @@ fn calculate_occurrences(
     ical_event: &IcalEvent,
     parsed_event: &Event,
     occurrences: &[DateTime<Tz>],
-    modifying_events: &MultiMap<String, (IcalEvent, Event)>,
+    modifying_events: &EventOverrides,
     calendar_timezones: &HashMap<String, CustomTz>,
     local_tz: &Tz,
 ) -> Result<Vec<Event>, CalendarError> {
@@ -707,7 +705,7 @@ fn calculate_occurrences(
                         parsed_event.summary
                     ))
                 })?;
-            if let Some(modifications) = modifying_events.get_vec(&occurrence_uid) {
+            if let Some(modifications) = modifying_events.get(&occurrence_uid) {
                 for (modifying_ical_event, modifying_event) in modifications {
                     // since these modifying events are constructed before and are assumed to have a recurrence-id we just unwrap here
                     let recurrence_id_property =
